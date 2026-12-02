@@ -22,12 +22,15 @@ func newService(t *testing.T, src ingest.Source) (*ingest.Service, *store.Store)
 	t.Helper()
 	db := testdb.New(t, store.Migrate)
 	st := store.New(pool{db})
-	svc := ingest.NewService(st, src, ingest.Settings{
+	svc, err := ingest.NewService(st, src, ingest.Settings{
 		Workers:           2,
 		BatchSize:         2,
 		HeartbeatInterval: 50 * time.Millisecond,
 		StaleAfter:        5 * time.Second,
 	}, quietLog)
+	if err != nil {
+		t.Fatalf("NewService() error = %v", err)
+	}
 	if err := svc.Init(); err != nil {
 		t.Fatalf("Init() error = %v", err)
 	}

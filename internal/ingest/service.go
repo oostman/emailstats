@@ -9,6 +9,10 @@ import (
 	"time"
 
 	"github.com/oostman/emailstats/internal/store"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // ErrStopping is returned by Start while the service is shutting down.
@@ -24,8 +28,10 @@ type Settings struct {
 	HeartbeatInterval time.Duration
 	// StaleAfter is how long a run may go without a heartbeat before another start takes it over.
 	StaleAfter time.Duration
-	// OnBatch is called after every written batch. It may be nil.
-	OnBatch func(BatchStats)
+	// Meter and Tracer default to the global OpenTelemetry providers, which do nothing
+	// unless the application installed an SDK.
+	Meter  metric.Meter
+	Tracer trace.Tracer
 }
 
 // Status is the state of the latest ingestion.
@@ -55,6 +61,7 @@ type Service struct {
 	src Source
 	set Settings
 	log *slog.Logger
+	ins *instruments
 
 	sourceID int64
 	ctx      context.Context
@@ -66,10 +73,22 @@ type Service struct {
 }
 
 // NewService returns a Service ingesting src into st.
-func NewService(st *store.Store, src Source, set Settings, log *slog.Logger) *Service {
+func NewService(st *store.Store, src Source, set Settings, log *slog.Logger) (*Service, error) {
+	if set.Meter == nil {
+		set.Meter = otel.Meter(instrumentationName)
+	}
+	if set.Tracer == nil {
+		set.Tracer = otel.Tracer(instrumentationName)
+	}
+	ins, err := newInstruments(set.Meter, set.Tracer)
+	if err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Service{st: st, src: src, set: set, log: log, ctx: ctx, cancel: cancel}
+	return &Service{st: st, src: src, set: set, log: log, ins: ins, ctx: ctx, cancel: cancel}, nil
 }
+
+const instrumentationName = "github.com/oostman/emailstats/internal/ingest"
 
 func (s *Service) ID() string { return "ingest" }
 
@@ -123,7 +142,8 @@ func (s *Service) execute(runID int64) {
 	log.Info("ingestion started")
 	started := time.Now()
 
-	ctx, cancel := context.WithCancelCause(s.ctx)
+	runCtx, span := s.ins.startRun(s.ctx, runID)
+	ctx, cancel := context.WithCancelCause(runCtx)
 	var heartbeat sync.WaitGroup
 	heartbeat.Add(1)
 	go func() {
@@ -138,11 +158,16 @@ func (s *Service) execute(runID int64) {
 
 	cancel(nil)
 	heartbeat.Wait()
-	s.recordOutcome(runID, err, time.Since(started), log)
+	took := time.Since(started)
+	outcome := s.recordOutcome(runID, err, took, log)
+	s.ins.endRun(runCtx, span, outcome, err, took)
 }
 
 func (s *Service) countAndProcess(ctx context.Context, runID int64, log *slog.Logger) error {
-	total, err := CountFiles(ctx, s.src)
+	countCtx, countSpan := s.ins.tracer.Start(ctx, "ingest.count_files")
+	total, err := CountFiles(countCtx, s.src)
+	countSpan.SetAttributes(attribute.Int64("total_files", total))
+	countSpan.End()
 	if err != nil {
 		return fmt.Errorf("count files: %w", err)
 	}
@@ -151,10 +176,11 @@ func (s *Service) countAndProcess(ctx context.Context, runID int64, log *slog.Lo
 	}
 	log.Info("counted files", "total_files", total)
 
-	return Process(ctx, s.src, s.st, runID, s.sourceID, Options{
+	writer := tracedWriter{inner: s.st, tracer: s.ins.tracer}
+	return Process(ctx, s.src, writer, runID, s.sourceID, Options{
 		Workers:   s.set.Workers,
 		BatchSize: s.set.BatchSize,
-		OnBatch:   s.set.OnBatch,
+		OnBatch:   func(b BatchStats) { s.ins.recordBatch(ctx, b) },
 	})
 }
 
@@ -179,8 +205,17 @@ func (s *Service) heartbeatUntilDone(ctx context.Context, cancel context.CancelC
 	}
 }
 
-// recordOutcome writes the final state. It uses a fresh context because the run's own may be canceled.
-func (s *Service) recordOutcome(runID int64, runErr error, took time.Duration, log *slog.Logger) {
+// Run outcomes, used as a metric and span attribute.
+const (
+	outcomeFinished    = "finished"
+	outcomeFailed      = "failed"
+	outcomeInterrupted = "interrupted"
+	outcomeLost        = "lost"
+)
+
+// recordOutcome writes the final state and returns the outcome. It uses a fresh context
+// because the run's own may be canceled.
+func (s *Service) recordOutcome(runID int64, runErr error, took time.Duration, log *slog.Logger) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -188,11 +223,13 @@ func (s *Service) recordOutcome(runID int64, runErr error, took time.Duration, l
 	case runErr == nil:
 		if err := s.st.FinishRun(ctx, runID); err != nil {
 			log.Error("record finish failed", "error", err)
-			return
+			return outcomeFailed
 		}
 		log.Info("ingestion finished", "duration", took)
+		return outcomeFinished
 	case errors.Is(runErr, store.ErrRunLost):
 		log.Warn("ingestion abandoned, run was taken over", "duration", took)
+		return outcomeLost
 	default:
 		reason, interrupted := runErr.Error(), s.ctx.Err() != nil
 		if interrupted {
@@ -203,9 +240,10 @@ func (s *Service) recordOutcome(runID int64, runErr error, took time.Duration, l
 		}
 		if interrupted {
 			log.Warn("ingestion interrupted by shutdown", "duration", took)
-		} else {
-			log.Error("ingestion failed", "error", runErr, "duration", took)
+			return outcomeInterrupted
 		}
+		log.Error("ingestion failed", "error", runErr, "duration", took)
+		return outcomeFailed
 	}
 }
 

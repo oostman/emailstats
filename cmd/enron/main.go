@@ -37,12 +37,15 @@ func run() error {
 	slog.SetDefault(log)
 
 	db := dbmod.New(cfg.DatabaseURL, store.Migrate)
-	svc := ingest.NewService(store.New(db), ingest.FileSource{Path: cfg.DatasetPath}, ingest.Settings{
+	svc, err := ingest.NewService(store.New(db), ingest.FileSource{Path: cfg.DatasetPath}, ingest.Settings{
 		Workers:           cfg.Workers,
 		BatchSize:         cfg.BatchSize,
 		HeartbeatInterval: cfg.HeartbeatInterval,
 		StaleAfter:        cfg.StaleAfter,
 	}, log)
+	if err != nil {
+		return fmt.Errorf("ingest service: %w", err)
+	}
 	srv := httpmod.New(cfg.HTTPAddr, api.New(svc, db, log), cfg.ShutdownTimeout)
 
 	// Modules start in this order and stop in reverse: HTTP drains first, then a running

@@ -39,16 +39,16 @@ func TestEnabled(t *testing.T) {
 	}
 }
 
-func TestMod_DisabledLeavesGlobalsAlone(t *testing.T) {
+func TestSetup_DisabledLeavesGlobalsAlone(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
 	before := otel.GetMeterProvider()
-	m := telemetry.New()
 
-	if err := m.Init(); err != nil {
-		t.Fatalf("Init() error = %v", err)
+	shutdown, err := telemetry.Setup(context.Background())
+	if err != nil {
+		t.Fatalf("Setup() error = %v", err)
 	}
-	if err := m.Stop(); err != nil {
-		t.Errorf("Stop() error = %v", err)
+	if err := shutdown(context.Background()); err != nil {
+		t.Errorf("shutdown() error = %v", err)
 	}
 
 	if otel.GetMeterProvider() != before {
@@ -56,7 +56,7 @@ func TestMod_DisabledLeavesGlobalsAlone(t *testing.T) {
 	}
 }
 
-func TestMod_ExportsMetricsAndTracesOnStop(t *testing.T) {
+func TestSetup_ExportsMetricsAndTracesOnShutdown(t *testing.T) {
 	var (
 		mu    sync.Mutex
 		paths = map[string]int{}
@@ -78,9 +78,9 @@ func TestMod_ExportsMetricsAndTracesOnStop(t *testing.T) {
 		otel.SetTextMapPropagator(prevProp)
 	})
 
-	m := telemetry.New()
-	if err := m.Init(); err != nil {
-		t.Fatalf("Init() error = %v", err)
+	shutdown, err := telemetry.Setup(context.Background())
+	if err != nil {
+		t.Fatalf("Setup() error = %v", err)
 	}
 	counter, err := otel.Meter("test").Int64Counter("test.counter")
 	if err != nil {
@@ -90,8 +90,8 @@ func TestMod_ExportsMetricsAndTracesOnStop(t *testing.T) {
 	_, span := otel.Tracer("test").Start(context.Background(), "test.span")
 	span.End()
 
-	if err := m.Stop(); err != nil {
-		t.Fatalf("Stop() error = %v", err)
+	if err := shutdown(context.Background()); err != nil {
+		t.Fatalf("shutdown() error = %v", err)
 	}
 
 	mu.Lock()

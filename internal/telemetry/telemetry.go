@@ -1,4 +1,4 @@
-// Package telemetry is a runner module that exports OpenTelemetry metrics and traces over OTLP/HTTP.
+// Package telemetry exports OpenTelemetry metrics and traces over OTLP/HTTP.
 //
 // It is configured with the standard OpenTelemetry environment variables, for example
 // OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_SERVICE_NAME and OTEL_METRIC_EXPORT_INTERVAL.
@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -27,20 +26,6 @@ const defaultServiceName = "emailstats"
 
 // flushTimeout bounds how long Stop waits to deliver buffered telemetry.
 const flushTimeout = 5 * time.Second
-
-// Mod installs the global OpenTelemetry providers in Init and flushes them in Stop.
-type Mod struct {
-	meters *sdkmetric.MeterProvider
-	traces *sdktrace.TracerProvider
-
-	once sync.Once
-	done chan struct{}
-}
-
-// New returns the telemetry module.
-func New() *Mod { return &Mod{done: make(chan struct{})} }
-
-func (m *Mod) ID() string { return "telemetry" }
 
 // Enabled reports whether OTLP export is configured through the environment.
 func Enabled() bool {
@@ -59,11 +44,14 @@ func Enabled() bool {
 	return false
 }
 
-func (m *Mod) Init() error {
+// Setup installs the global OpenTelemetry providers when OTLP export is configured and returns a
+// function that flushes and shuts them down. Without configuration it does nothing and the returned
+// function is a no-op.
+func Setup(ctx context.Context) (shutdown func(context.Context) error, err error) {
 	if !Enabled() {
-		return nil
+		return func(context.Context) error { return nil }, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), flushTimeout)
+	ctx, cancel := context.WithTimeout(ctx, flushTimeout)
 	defer cancel()
 
 	// Environment settings are applied last, so OTEL_SERVICE_NAME overrides the default.
@@ -72,44 +60,29 @@ func (m *Mod) Init() error {
 		resource.WithFromEnv(),
 	)
 	if err != nil {
-		return fmt.Errorf("telemetry resource: %w", err)
+		return nil, fmt.Errorf("telemetry resource: %w", err)
 	}
 	metricExporter, err := otlpmetrichttp.New(ctx)
 	if err != nil {
-		return fmt.Errorf("metric exporter: %w", err)
+		return nil, fmt.Errorf("metric exporter: %w", err)
 	}
 	traceExporter, err := otlptracehttp.New(ctx)
 	if err != nil {
-		return fmt.Errorf("trace exporter: %w", err)
+		return nil, fmt.Errorf("trace exporter: %w", err)
 	}
 
-	m.meters = sdkmetric.NewMeterProvider(
+	meters := sdkmetric.NewMeterProvider(
 		sdkmetric.WithResource(res),
 		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(metricExporter)),
 	)
-	m.traces = sdktrace.NewTracerProvider(sdktrace.WithResource(res), sdktrace.WithBatcher(traceExporter))
-	otel.SetMeterProvider(m.meters)
-	otel.SetTracerProvider(m.traces)
+	traces := sdktrace.NewTracerProvider(sdktrace.WithResource(res), sdktrace.WithBatcher(traceExporter))
+	otel.SetMeterProvider(meters)
+	otel.SetTracerProvider(traces)
 	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(propagation.TraceContext{}, propagation.Baggage{}))
-	return nil
-}
 
-func (m *Mod) Run() error {
-	<-m.done
-	return nil
-}
-
-// Stop flushes and shuts down the exporters, so the last metrics and spans are not lost.
-func (m *Mod) Stop() error {
-	m.once.Do(func() { close(m.done) })
-	ctx, cancel := context.WithTimeout(context.Background(), flushTimeout)
-	defer cancel()
-	var errs []error
-	if m.meters != nil {
-		errs = append(errs, m.meters.Shutdown(ctx))
-	}
-	if m.traces != nil {
-		errs = append(errs, m.traces.Shutdown(ctx))
-	}
-	return errors.Join(errs...)
+	return func(ctx context.Context) error {
+		ctx, cancel := context.WithTimeout(ctx, flushTimeout)
+		defer cancel()
+		return errors.Join(meters.Shutdown(ctx), traces.Shutdown(ctx))
+	}, nil
 }

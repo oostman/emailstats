@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -54,8 +55,19 @@ func run() error {
 	// Modules start in this order and stop in reverse: HTTP drains first, then a running
 	// ingestion is recorded as interrupted, then the database closes, and telemetry stops last
 	// so the final metrics and spans are flushed.
+	shutdownTelemetry, err := telemetry.Setup(context.Background())
+	if err != nil {
+		return fmt.Errorf("telemetry: %w", err)
+	}
+	defer func() {
+		// A collector that is down at shutdown must not fail the process, but it should be visible.
+		if err := shutdownTelemetry(context.Background()); err != nil {
+			log.Warn("telemetry flush failed", "error", err)
+		}
+	}()
+
 	return runner.Run(runner.Options{ShutdownTimeout: cfg.ShutdownTimeout + finalizeBudget, Logger: log},
-		sigmod.New(), telemetry.New(), db, svc, srv)
+		sigmod.New(), db, svc, srv)
 }
 
 // instrumentHTTP records request metrics and spans. Probes are skipped because they would drown out real traffic.

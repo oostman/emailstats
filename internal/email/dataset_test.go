@@ -11,12 +11,12 @@ import (
 	"github.com/oostman/emailstats/internal/email"
 )
 
-// TestDataset_UniqueEmails runs the parser over the real archive when ENRON_DATASET_PATH is set.
+// TestDataset_UniqueEmails runs the parser over the real archive when EMAIL_DATASET_PATH is set.
 // It guards the cleaning rules documented in docs/dataset.md.
 func TestDataset_UniqueEmails(t *testing.T) {
-	path := os.Getenv("ENRON_DATASET_PATH")
+	path := os.Getenv("EMAIL_DATASET_PATH")
 	if path == "" {
-		t.Skip("ENRON_DATASET_PATH not set")
+		t.Skip("EMAIL_DATASET_PATH not set")
 	}
 	f, err := os.Open(path)
 	if err != nil {

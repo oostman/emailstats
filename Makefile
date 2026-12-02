@@ -8,7 +8,7 @@ build:
 	go build -o bin/emailstats ./cmd/emailstats
 
 run: build
-	DATABASE_URL='$(DATABASE_URL)' ENRON_DATASET_PATH='$(DATASET_PATH)' ./bin/emailstats
+	DATABASE_URL='$(DATABASE_URL)' EMAIL_DATASET_PATH='$(DATASET_PATH)' ./bin/emailstats
 
 test:
 	TEST_DATABASE_URL='$(DATABASE_URL)' go test -race ./...

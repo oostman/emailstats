@@ -22,7 +22,7 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:-enron}@postgres:5432/enron?sslmode=disable
-      ENRON_DATASET_PATH: /data/enron_mail_20150507.tar.gz
+      EMAIL_DATASET_PATH: /data/enron_mail_20150507.tar.gz
       # Telemetry is off unless an endpoint is set. `make up-otel` points it at the otel-lgtm service.
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       OTEL_METRIC_EXPORT_INTERVAL: "5000"

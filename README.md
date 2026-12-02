@@ -101,7 +101,7 @@ Pointing the endpoint at any other OTLP backend needs no code change.
 | Variable | Default | |
 |---|---|---|
 | `DATABASE_URL` | required | Postgres connection URL |
-| `ENRON_DATASET_PATH` | required | Path of the `.tar.gz` |
+| `EMAIL_DATASET_PATH` | required | Path of the `.tar.gz` |
 | `HTTP_ADDR` | `:8080` | |
 | `INGEST_WORKERS` | number of CPUs | Parser goroutines |
 | `INGEST_BATCH_SIZE` | `1000` | Files per database transaction |
@@ -132,7 +132,7 @@ The top 10 matches an independent Python implementation of the same rules.
 docker compose up -d postgres
 make test          # race detector; database tests need the compose Postgres (TEST_DATABASE_URL)
 make lint          # golangci-lint
-ENRON_DATASET_PATH=data/enron_mail_20150507.tar.gz go test ./internal/email -run Dataset   # parser against the real archive
+EMAIL_DATASET_PATH=data/enron_mail_20150507.tar.gz go test ./internal/email -run Dataset   # parser against the real archive
 ```
 
 Database tests run in an isolated schema each and are skipped when `TEST_DATABASE_URL` is not set.

@@ -16,7 +16,7 @@ func lookupFrom(env map[string]string) func(string) (string, bool) {
 }
 
 func TestLoad(t *testing.T) {
-	required := map[string]string{"DATABASE_URL": "postgres://x", "ENRON_DATASET_PATH": "/data/e.tar.gz"}
+	required := map[string]string{"DATABASE_URL": "postgres://x", "EMAIL_DATASET_PATH": "/data/e.tar.gz"}
 	with := func(extra map[string]string) map[string]string {
 		out := map[string]string{}
 		for k, v := range required {
@@ -52,7 +52,7 @@ func TestLoad(t *testing.T) {
 				}
 			},
 		},
-		{name: "missing database url", env: map[string]string{"ENRON_DATASET_PATH": "/x"}, wantErr: true},
+		{name: "missing database url", env: map[string]string{"EMAIL_DATASET_PATH": "/x"}, wantErr: true},
 		{name: "missing dataset path", env: map[string]string{"DATABASE_URL": "x"}, wantErr: true},
 		{name: "workers not a number", env: with(map[string]string{"INGEST_WORKERS": "many"}), wantErr: true},
 		{name: "workers zero", env: with(map[string]string{"INGEST_WORKERS": "0"}), wantErr: true},

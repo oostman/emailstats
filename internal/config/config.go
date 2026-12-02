@@ -65,7 +65,7 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	cfg := Config{
 		HTTPAddr:          get("HTTP_ADDR", ":8080"),
 		DatabaseURL:       get("DATABASE_URL", ""),
-		DatasetPath:       get("ENRON_DATASET_PATH", ""),
+		DatasetPath:       get("EMAIL_DATASET_PATH", ""),
 		Workers:           integer("INGEST_WORKERS", runtime.NumCPU()),
 		BatchSize:         integer("INGEST_BATCH_SIZE", 1000),
 		HeartbeatInterval: duration("HEARTBEAT_INTERVAL", 5*time.Second),
@@ -79,7 +79,7 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		errs = append(errs, errors.New("DATABASE_URL is required"))
 	}
 	if cfg.DatasetPath == "" {
-		errs = append(errs, errors.New("ENRON_DATASET_PATH is required"))
+		errs = append(errs, errors.New("EMAIL_DATASET_PATH is required"))
 	}
 	if cfg.StaleAfter <= cfg.HeartbeatInterval {
 		errs = append(errs, errors.New("STALE_AFTER must be longer than HEARTBEAT_INTERVAL"))

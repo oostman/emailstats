@@ -14,6 +14,9 @@ import (
 // ErrStopping is returned by Start while the service is shutting down.
 var ErrStopping = errors.New("ingest: service is shutting down")
 
+// ReasonShutdown is recorded when a run is stopped by service shutdown.
+const ReasonShutdown = "interrupted by shutdown"
+
 // Settings configures the Service.
 type Settings struct {
 	Workers           int
@@ -193,7 +196,7 @@ func (s *Service) recordOutcome(runID int64, runErr error, took time.Duration, l
 	default:
 		reason := runErr.Error()
 		if s.ctx.Err() != nil {
-			reason = "interrupted by shutdown"
+			reason = ReasonShutdown
 		}
 		if err := s.st.FailRun(ctx, runID, reason); err != nil {
 			log.Error("record failure failed", "error", err)

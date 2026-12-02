@@ -190,7 +190,7 @@ func TestService_StopInterruptsRunningIngestion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.State != store.StateFailed || st.Error != "interrupted by shutdown" {
+	if st.State != store.StateFailed || st.Error != ingest.ReasonShutdown {
 		t.Errorf("Status() = %+v, want failed with interrupted by shutdown", st)
 	}
 	if _, err := svc.Start(ctx, false); !errors.Is(err, ingest.ErrStopping) {

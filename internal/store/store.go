@@ -19,6 +19,9 @@ var (
 	ErrRunLost = errors.New("store: run is no longer running")
 )
 
+// ReasonHeartbeatLost is recorded when a run is expired for missing heartbeats.
+const ReasonHeartbeatLost = "heartbeat lost"
+
 // Run states.
 const (
 	StateRunning  = "running"
@@ -69,9 +72,9 @@ type execer interface {
 
 func expireStale(ctx context.Context, db execer, staleAfter time.Duration) error {
 	_, err := db.ExecContext(ctx,
-		`UPDATE runs SET state = 'failed', finished_at = now(), error = 'heartbeat lost'
+		`UPDATE runs SET state = 'failed', finished_at = now(), error = $2
 		 WHERE state = 'running' AND heartbeat_at < now() - make_interval(secs => $1)`,
-		staleAfter.Seconds())
+		staleAfter.Seconds(), ReasonHeartbeatLost)
 	return err
 }
 

@@ -1,5 +1,4 @@
-// Package config loads service configuration from environment variables.
-package config
+package main
 
 import (
 	"errors"
@@ -10,8 +9,8 @@ import (
 	"time"
 )
 
-// Config is the service configuration.
-type Config struct {
+// config is the service configuration, read from environment variables.
+type config struct {
 	HTTPAddr    string
 	DatabaseURL string
 	DatasetPath string
@@ -24,14 +23,16 @@ type Config struct {
 	// HeartbeatInterval is how often a running ingestion proves it is alive.
 	HeartbeatInterval time.Duration
 	// StaleAfter is how long without a heartbeat before a run is considered dead.
-	StaleAfter      time.Duration
+	StaleAfter time.Duration
+	// ShutdownTimeout is how long in-flight HTTP requests get to finish on shutdown.
 	ShutdownTimeout time.Duration
 }
 
-// Load reads configuration using lookup, usually os.LookupEnv.
-func Load(lookup func(string) (string, bool)) (Config, error) {
+// loadConfig reads the configuration using getenv, usually os.Getenv. An empty value counts as unset.
+// It reports every problem at once instead of stopping at the first one.
+func loadConfig(getenv func(string) string) (config, error) {
 	get := func(key, def string) string {
-		if v, ok := lookup(key); ok && v != "" {
+		if v := getenv(key); v != "" {
 			return v
 		}
 		return def
@@ -62,7 +63,7 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		return d
 	}
 
-	cfg := Config{
+	cfg := config{
 		HTTPAddr:          get("HTTP_ADDR", ":8080"),
 		DatabaseURL:       get("DATABASE_URL", ""),
 		DatasetPath:       get("EMAIL_DATASET_PATH", ""),
@@ -85,7 +86,7 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		errs = append(errs, errors.New("STALE_AFTER must be longer than HEARTBEAT_INTERVAL"))
 	}
 	if len(errs) > 0 {
-		return Config{}, errors.Join(errs...)
+		return config{}, errors.Join(errs...)
 	}
 	return cfg, nil
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" database/sql driver
 )
 
 var (
@@ -29,14 +30,47 @@ const (
 	StateFailed   = "failed"
 )
 
-// DBProvider returns the connection pool, which only exists after the database module is initialized.
-type DBProvider interface{ DB() *sql.DB }
-
 // Store runs all SQL for the service.
-type Store struct{ p DBProvider }
+type Store struct{ db *sql.DB }
 
-// New returns a Store reading its pool from p on every call.
-func New(p DBProvider) *Store { return &Store{p: p} }
+// New returns a Store using an already prepared connection pool.
+func New(db *sql.DB) *Store { return &Store{db: db} }
+
+// connectTimeout bounds how long Open waits for Postgres to accept connections and to migrate.
+const connectTimeout = 30 * time.Second
+
+// Open connects to Postgres and applies the migrations. It retries the connection for a while,
+// so the service can start next to a database that is still booting, as in docker compose.
+func Open(ctx context.Context, url string) (*Store, error) {
+	db, err := sql.Open("pgx", url)
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
+	for {
+		if err = db.PingContext(ctx); err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			_ = db.Close()
+			return nil, fmt.Errorf("database not reachable: %w", err)
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+	if err := Migrate(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return &Store{db: db}, nil
+}
+
+// Close releases the connection pool.
+func (s *Store) Close() error { return s.db.Close() }
+
+// Ping reports whether the database is reachable, for readiness probes.
+func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 
 // Run is one ingestion attempt.
 type Run struct {
@@ -53,7 +87,7 @@ type Run struct {
 // EnsureSource registers the dataset URI and returns its id.
 func (s *Store) EnsureSource(ctx context.Context, uri string) (int64, error) {
 	var id int64
-	err := s.p.DB().QueryRowContext(ctx,
+	err := s.db.QueryRowContext(ctx,
 		`INSERT INTO sources (uri) VALUES ($1)
 		 ON CONFLICT (uri) DO UPDATE SET uri = EXCLUDED.uri
 		 RETURNING id`, uri).Scan(&id)
@@ -63,7 +97,7 @@ func (s *Store) EnsureSource(ctx context.Context, uri string) (int64, error) {
 // ExpireStaleRuns marks running ingestions whose heartbeat is older than staleAfter as failed.
 // Staleness is judged by the database clock, so replicas with skewed clocks agree.
 func (s *Store) ExpireStaleRuns(ctx context.Context, staleAfter time.Duration) error {
-	return expireStale(ctx, s.p.DB(), staleAfter)
+	return expireStale(ctx, s.db, staleAfter)
 }
 
 type execer interface {
@@ -81,7 +115,7 @@ func expireStale(ctx context.Context, db execer, staleAfter time.Duration) error
 // StartRun creates a running run. It fails with ErrRunActive if one is running, and with
 // ErrAlreadyFinished if the latest run finished and force is false. Force discards stored emails first.
 func (s *Store) StartRun(ctx context.Context, sourceID int64, force bool, staleAfter time.Duration) (int64, error) {
-	tx, err := s.p.DB().BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -125,25 +159,25 @@ func (s *Store) StartRun(ctx context.Context, sourceID int64, force bool, staleA
 
 // Heartbeat proves the run is alive. It returns ErrRunLost if the run is no longer running.
 func (s *Store) Heartbeat(ctx context.Context, runID int64) error {
-	return requireRunning(s.p.DB().ExecContext(ctx,
+	return requireRunning(s.db.ExecContext(ctx,
 		`UPDATE runs SET heartbeat_at = now() WHERE id = $1 AND state = 'running'`, runID))
 }
 
 // SetTotalFiles records how many files the run will process.
 func (s *Store) SetTotalFiles(ctx context.Context, runID, total int64) error {
-	return requireRunning(s.p.DB().ExecContext(ctx,
+	return requireRunning(s.db.ExecContext(ctx,
 		`UPDATE runs SET total_files = $2, heartbeat_at = now() WHERE id = $1 AND state = 'running'`, runID, total))
 }
 
 // FinishRun marks the run finished.
 func (s *Store) FinishRun(ctx context.Context, runID int64) error {
-	return requireRunning(s.p.DB().ExecContext(ctx,
+	return requireRunning(s.db.ExecContext(ctx,
 		`UPDATE runs SET state = 'finished', finished_at = now() WHERE id = $1 AND state = 'running'`, runID))
 }
 
 // FailRun marks the run failed with a reason. It does nothing if the run already ended.
 func (s *Store) FailRun(ctx context.Context, runID int64, reason string) error {
-	_, err := s.p.DB().ExecContext(ctx,
+	_, err := s.db.ExecContext(ctx,
 		`UPDATE runs SET state = 'failed', finished_at = now(), error = $2 WHERE id = $1 AND state = 'running'`, runID, reason)
 	return err
 }
@@ -166,7 +200,7 @@ func (s *Store) LatestRun(ctx context.Context) (*Run, error) {
 		r   Run
 		msg sql.NullString
 	)
-	err := s.p.DB().QueryRowContext(ctx,
+	err := s.db.QueryRowContext(ctx,
 		`SELECT id, state, started_at, finished_at, total_files, files_processed, skipped, error
 		 FROM runs ORDER BY id DESC LIMIT 1`).
 		Scan(&r.ID, &r.State, &r.StartedAt, &r.FinishedAt, &r.TotalFiles, &r.FilesProcessed, &r.Skipped, &msg)
@@ -183,7 +217,7 @@ func (s *Store) LatestRun(ctx context.Context) (*Run, error) {
 // UniqueEmails returns how many unique emails are stored.
 func (s *Store) UniqueEmails(ctx context.Context) (int64, error) {
 	var n int64
-	err := s.p.DB().QueryRowContext(ctx, `SELECT count(*) FROM emails`).Scan(&n)
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM emails`).Scan(&n)
 	return n, err
 }
 
@@ -195,7 +229,7 @@ type SenderCount struct {
 
 // TopSenders returns the n senders with the most unique emails, ties broken by address.
 func (s *Store) TopSenders(ctx context.Context, n int) ([]SenderCount, error) {
-	rows, err := s.p.DB().QueryContext(ctx,
+	rows, err := s.db.QueryContext(ctx,
 		`SELECT sender, emails FROM sender_counts ORDER BY emails DESC, sender LIMIT $1`, n)
 	if err != nil {
 		return nil, err
@@ -247,7 +281,7 @@ SELECT count(*) FROM ins`
 // files is the number of archive files the batch covers and skipped how many of them were unusable.
 // It returns the number of newly stored emails, or ErrRunLost, in which case nothing is written.
 func (s *Store) InsertBatch(ctx context.Context, runID, sourceID int64, items []Item, files, skipped int) (int64, error) {
-	tx, err := s.p.DB().BeginTx(ctx, nil)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}

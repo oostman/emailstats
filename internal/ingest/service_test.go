@@ -18,11 +18,12 @@ import (
 
 var quietLog = slog.New(slog.NewTextHandler(io.Discard, nil))
 
-func newService(t *testing.T, src ingest.Source) (*ingest.Service, *store.Store) {
+// newService returns a service and a function that interrupts it, like a shutdown signal does.
+func newService(t *testing.T, src ingest.Source) (svc *ingest.Service, interrupt func()) {
 	t.Helper()
 	db := testdb.New(t, store.Migrate)
-	st := store.New(pool{db})
-	svc, err := ingest.NewService(st, src, ingest.Settings{
+	ctx, cancel := context.WithCancel(context.Background())
+	svc, err := ingest.NewService(ctx, store.New(db), src, ingest.Settings{
 		Workers:           2,
 		BatchSize:         2,
 		HeartbeatInterval: 50 * time.Millisecond,
@@ -31,11 +32,8 @@ func newService(t *testing.T, src ingest.Source) (*ingest.Service, *store.Store)
 	if err != nil {
 		t.Fatalf("NewService() error = %v", err)
 	}
-	if err := svc.Init(); err != nil {
-		t.Fatalf("Init() error = %v", err)
-	}
-	t.Cleanup(func() { _ = svc.Stop() })
-	return svc, st
+	t.Cleanup(func() { cancel(); svc.Wait() })
+	return svc, cancel
 }
 
 func waitForState(t *testing.T, svc *ingest.Service, want string) ingest.Status {
@@ -179,15 +177,14 @@ func TestService_RejectsSecondStartWhileRunning(t *testing.T) {
 
 func TestService_StopInterruptsRunningIngestion(t *testing.T) {
 	ctx := context.Background()
-	svc, _ := newService(t, gatedSource{sampleArchive(t), make(chan struct{})})
+	svc, interrupt := newService(t, gatedSource{sampleArchive(t), make(chan struct{})})
 	if _, err := svc.Start(ctx, false); err != nil {
 		t.Fatal(err)
 	}
 	waitForState(t, svc, store.StateRunning)
 
-	if err := svc.Stop(); err != nil {
-		t.Fatalf("Stop() error = %v", err)
-	}
+	interrupt()
+	svc.Wait()
 
 	st, err := svc.Status(ctx)
 	if err != nil {

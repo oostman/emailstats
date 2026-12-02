@@ -2,7 +2,6 @@ package ingest_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"reflect"
@@ -25,14 +24,10 @@ func rawEmail(messageID, folder, from, subject, body string) string {
 		"\r\n" + body
 }
 
-type pool struct{ db *sql.DB }
-
-func (p pool) DB() *sql.DB { return p.db }
-
 func TestProcess_DeduplicatesAcrossFolders(t *testing.T) {
 	ctx := context.Background()
 	db := testdb.New(t, store.Migrate)
-	s := store.New(pool{db})
+	s := store.New(db)
 	srcID, err := s.EnsureSource(ctx, "file:///test")
 	if err != nil {
 		t.Fatal(err)
@@ -112,7 +107,7 @@ func TestProcess_DeduplicatesAcrossFolders(t *testing.T) {
 func TestProcess_ReturnsErrRunLostWhenRunWasTakenOver(t *testing.T) {
 	ctx := context.Background()
 	db := testdb.New(t, store.Migrate)
-	s := store.New(pool{db})
+	s := store.New(db)
 	srcID, _ := s.EnsureSource(ctx, "file:///test")
 	run, err := s.StartRun(ctx, srcID, false, time.Minute)
 	if err != nil {

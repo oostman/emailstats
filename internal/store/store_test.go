@@ -3,7 +3,6 @@ package store_test
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"errors"
 	"fmt"
 	"reflect"
@@ -14,14 +13,10 @@ import (
 	"github.com/oostman/emailstats/internal/testdb"
 )
 
-type dbProvider struct{ db *sql.DB }
-
-func (p dbProvider) DB() *sql.DB { return p.db }
-
 func newStore(t *testing.T) (*store.Store, int64) {
 	t.Helper()
 	db := testdb.New(t, store.Migrate)
-	s := store.New(dbProvider{db})
+	s := store.New(db)
 	srcID, err := s.EnsureSource(context.Background(), "file:///data/enron.tar.gz")
 	if err != nil {
 		t.Fatal(err)

@@ -1,21 +1,16 @@
-package config_test
+package main
 
 import (
 	"log/slog"
 	"testing"
 	"time"
-
-	"github.com/oostman/emailstats/internal/config"
 )
 
-func lookupFrom(env map[string]string) func(string) (string, bool) {
-	return func(k string) (string, bool) {
-		v, ok := env[k]
-		return v, ok
-	}
+func getenvFrom(env map[string]string) func(string) string {
+	return func(k string) string { return env[k] }
 }
 
-func TestLoad(t *testing.T) {
+func TestLoadConfig(t *testing.T) {
 	required := map[string]string{"DATABASE_URL": "postgres://x", "EMAIL_DATASET_PATH": "/data/e.tar.gz"}
 	with := func(extra map[string]string) map[string]string {
 		out := map[string]string{}
@@ -32,12 +27,12 @@ func TestLoad(t *testing.T) {
 		name    string
 		env     map[string]string
 		wantErr bool
-		check   func(t *testing.T, c config.Config)
+		check   func(t *testing.T, c config)
 	}{
 		{
 			name: "defaults",
 			env:  required,
-			check: func(t *testing.T, c config.Config) {
+			check: func(t *testing.T, c config) {
 				if c.HTTPAddr != ":8080" || c.BatchSize != 1000 || c.LogLevel != slog.LevelInfo || c.StaleAfter != 30*time.Second {
 					t.Errorf("unexpected defaults: %+v", c)
 				}
@@ -46,7 +41,7 @@ func TestLoad(t *testing.T) {
 		{
 			name: "overrides",
 			env:  with(map[string]string{"HTTP_ADDR": ":9", "INGEST_WORKERS": "3", "LOG_LEVEL": "debug", "HEARTBEAT_INTERVAL": "1s", "STALE_AFTER": "4s"}),
-			check: func(t *testing.T, c config.Config) {
+			check: func(t *testing.T, c config) {
 				if c.HTTPAddr != ":9" || c.Workers != 3 || c.LogLevel != slog.LevelDebug || c.HeartbeatInterval != time.Second {
 					t.Errorf("unexpected config: %+v", c)
 				}
@@ -62,9 +57,9 @@ func TestLoad(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := config.Load(lookupFrom(tt.env))
+			got, err := loadConfig(getenvFrom(tt.env))
 			if (err != nil) != tt.wantErr {
-				t.Fatalf("Load() error = %v, wantErr %v", err, tt.wantErr)
+				t.Fatalf("loadConfig() error = %v, wantErr %v", err, tt.wantErr)
 			}
 			if tt.check != nil {
 				tt.check(t, got)

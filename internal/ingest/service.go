@@ -54,8 +54,8 @@ type Status struct {
 // StateIdle is the state before any ingestion has started.
 const StateIdle = "idle"
 
-// Service starts ingestions and reports their progress. It is also a runner module:
-// Stop cancels a running ingestion and waits for it to record its outcome.
+// Service starts ingestions and reports their progress. Canceling the context it was created
+// with interrupts a running ingestion, and Wait blocks until that ingestion has recorded its outcome.
 type Service struct {
 	st  *store.Store
 	src Source
@@ -65,15 +65,15 @@ type Service struct {
 
 	sourceID int64
 	ctx      context.Context
-	cancel   context.CancelFunc
 
 	mu      sync.Mutex
 	stopped bool
 	wg      sync.WaitGroup
 }
 
-// NewService returns a Service ingesting src into st.
-func NewService(st *store.Store, src Source, set Settings, log *slog.Logger) (*Service, error) {
+// NewService registers the dataset source in the store and returns a Service ingesting src into st.
+// Ingestions run until ctx is canceled.
+func NewService(ctx context.Context, st *store.Store, src Source, set Settings, log *slog.Logger) (*Service, error) {
 	if set.Meter == nil {
 		set.Meter = otel.Meter(instrumentationName)
 	}
@@ -84,37 +84,22 @@ func NewService(st *store.Store, src Source, set Settings, log *slog.Logger) (*S
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	return &Service{st: st, src: src, set: set, log: log, ins: ins, ctx: ctx, cancel: cancel}, nil
+	sourceID, err := st.EnsureSource(ctx, src.URI())
+	if err != nil {
+		return nil, fmt.Errorf("register source: %w", err)
+	}
+	return &Service{st: st, src: src, set: set, log: log, ins: ins, sourceID: sourceID, ctx: ctx}, nil
 }
 
 const instrumentationName = "github.com/oostman/emailstats/internal/ingest"
 
-func (s *Service) ID() string { return "ingest" }
-
-// Init registers the dataset source. The database module must be initialized first.
-func (s *Service) Init() error {
-	id, err := s.st.EnsureSource(s.ctx, s.src.URI())
-	if err != nil {
-		return fmt.Errorf("register source: %w", err)
-	}
-	s.sourceID = id
-	return nil
-}
-
-func (s *Service) Run() error {
-	<-s.ctx.Done()
-	return nil
-}
-
-// Stop cancels a running ingestion and waits until its outcome is recorded.
-func (s *Service) Stop() error {
+// Wait blocks until a running ingestion has recorded its outcome, and makes later Start calls fail.
+// Cancel the context passed to NewService first, or Wait only returns when the ingestion finishes.
+func (s *Service) Wait() {
 	s.mu.Lock()
 	s.stopped = true
 	s.mu.Unlock()
-	s.cancel()
 	s.wg.Wait()
-	return nil
 }
 
 // Start begins an ingestion in the background and returns its run id.
@@ -123,7 +108,7 @@ func (s *Service) Stop() error {
 func (s *Service) Start(ctx context.Context, force bool) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.stopped {
+	if s.stopped || s.ctx.Err() != nil {
 		return 0, ErrStopping
 	}
 	runID, err := s.st.StartRun(ctx, s.sourceID, force, s.set.StaleAfter)

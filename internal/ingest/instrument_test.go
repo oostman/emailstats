@@ -71,7 +71,9 @@ func TestService_EmitsMetricsAndSpans(t *testing.T) {
 	tracerProvider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
 
 	db := testdb.New(t, store.Migrate)
-	svc, err := ingest.NewService(store.New(pool{db}), sampleArchive(t), ingest.Settings{
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	svc, err := ingest.NewService(runCtx, store.New(db), sampleArchive(t), ingest.Settings{
 		Workers: 2, BatchSize: 2, HeartbeatInterval: 50 * time.Millisecond, StaleAfter: 5 * time.Second,
 		Meter:  meterProvider.Meter("test"),
 		Tracer: tracerProvider.Tracer("test"),
@@ -79,16 +81,11 @@ func TestService_EmitsMetricsAndSpans(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Init(); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := svc.Start(ctx, false); err != nil {
 		t.Fatal(err)
 	}
 	waitForState(t, svc, store.StateFinished)
-	if err := svc.Stop(); err != nil { // waits until the run has recorded its outcome
-		t.Fatal(err)
-	}
+	svc.Wait() // returns once the run has recorded its outcome
 
 	var rm metricdata.ResourceMetrics
 	if err := reader.Collect(ctx, &rm); err != nil {

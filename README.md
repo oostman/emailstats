@@ -1,7 +1,16 @@
 # emailstats
 
-A cloud-native service that ingests the [Enron Email 2015 dataset](https://www.cs.cmu.edu/~enron/enron_mail_20150507.tar.gz)
-and answers questions about it over HTTP.
+A cloud-native service that ingests a collection of emails and reports statistics about them over HTTP: how far the
+ingestion has got, and who sends the most mail. Duplicate copies of the same email are counted once.
+
+It was built and tested against the [Enron Email 2015 dataset](https://www.cs.cmu.edu/~enron/enron_mail_20150507.tar.gz),
+the reference dataset used in the examples and numbers below.
+
+## Input format
+
+The service reads a **`.tar.gz` archive with one raw RFC 822 email per file**, in any folder layout. The archive is streamed,
+never extracted. Other inputs (an mbox file, a Maildir directory, object storage) are not supported yet. They would plug in
+behind the `Source` interface in `internal/ingest`, because nothing after the reader depends on where the emails come from.
 
 | Endpoint | Description |
 |---|---|
@@ -10,11 +19,11 @@ and answers questions about it over HTTP.
 | `GET /top-senders` | The 10 senders with the most unique sent emails. |
 | `GET /healthz`, `GET /readyz` | Liveness, and readiness (database reachable). |
 
-On the full dataset the ingestion takes about **25 seconds** and finds **254,459 unique emails** in 517,401 files.
+On the full Enron dataset the ingestion takes about **25 seconds** and finds **254,459 unique emails** in 517,401 files.
 
 ## Run it
 
-You need Docker and the dataset (not included, about 423 MB):
+You need Docker and an email archive. For the Enron dataset (not included, about 423 MB):
 
 ```sh
 mkdir -p data && curl -o data/enron_mail_20150507.tar.gz https://www.cs.cmu.edu/~enron/enron_mail_20150507.tar.gz
@@ -27,7 +36,7 @@ curl localhost:8080/status
 curl localhost:8080/top-senders
 ```
 
-`DATASET_PATH` points compose at the tarball if it lives elsewhere. Both ports are bound to localhost, because the API has
+`DATASET_PATH` points compose at the archive if it lives elsewhere (any `.tar.gz` of raw emails works). Both ports are bound to localhost, because the API has
 no authentication. `POSTGRES_PORT`, `HTTP_PORT` and `POSTGRES_PASSWORD` can be overridden.
 
 For metrics, traces and a Grafana UI, run `make up-otel` and open <http://localhost:3000> (admin / admin).
@@ -45,21 +54,22 @@ States are `idle`, `running`, `finished` and `failed`. `total_files` is `null` f
 
 ## What is "a message"?
 
-The 517,401 files are **copies of 254,459 unique emails**: the same mail is filed in several folders and in the mailboxes of
-every sender and recipient, and `Message-ID` is different for every copy, so it cannot be used to dedupe. Top senders are
-counted over unique emails, otherwise the ranking mostly measures how much someone filed. Without deduplication, `kay.mann`
-comes first with 16,735 files; with it, `jeff.dasovich` does with 5,529 emails.
+Archives of real mailboxes contain many copies of the same email: it is filed in several folders and sits in the mailbox of
+every sender and recipient, and `Message-ID` is typically different for every copy, so it cannot be used to dedupe. In the
+Enron dataset the 517,401 files are **copies of 254,459 unique emails**. Top senders are counted over unique emails, otherwise
+the ranking mostly measures how much someone filed. Without deduplication `kay.mann` comes first with 16,735 files; with it,
+`jeff.dasovich` does with 5,529 emails.
 
 An email is identified by a hash of **sender + `Date` + `Subject` + cleaned body**. The body is cleaned first (CRLF to LF,
-trailing whitespace, quoted-printable decoded), because copies of one email differ in these byte-level details. Headers the
-export rewrites per mailbox (`Message-ID`, `X-Folder`, `X-To`, ...) are left out. The same `From` + `Date` + `Subject` with a
+trailing whitespace, quoted-printable decoded), because copies of one email differ in these byte-level details. Headers that
+are rewritten per mailbox (`Message-ID`, `X-Folder`, `X-To`, ...) are left out. The same `From` + `Date` + `Subject` with a
 different body is a different email, since recurring meeting invites look like that.
 
 `files_processed` is the number of archive files in committed batches, which answers "total messages processed" and gives progress against
-`total_files`. `unique_emails` is the deduplicated count. See [docs/dataset.md](docs/dataset.md) for the analysis behind
-these rules, with the numbers for each alternative.
+`total_files`. `unique_emails` is the deduplicated count. See [docs/dataset.md](docs/dataset.md) for the analysis of the
+Enron dataset behind these rules, with the numbers for each alternative.
 
-Top senders mean senders **as seen from these 150 mailboxes**. The dataset is a sample, not a full mail log.
+For the Enron dataset, top senders mean senders **as seen from its 150 mailboxes**. It is a sample, not a full mail log.
 
 ## Design
 
@@ -146,5 +156,7 @@ Database tests run in an isolated schema each and are skipped when `TEST_DATABAS
 - **One gzip stream cannot be split**, so a single archive is read by one reader and parsed in parallel. More data would arrive
   as many objects, each its own task. The `Source` interface is where object storage (S3) would plug in, and a task queue
   (`FOR UPDATE SKIP LOCKED`) would let several workers share the load. The API stays stateless either way.
+- **One dataset at a time.** There is a single global ingestion, and `?force=true` wipes all stored emails. Serving several
+  datasets side by side would need a dataset id on the tables and in the routes.
 - **No authentication**: the service is meant to run behind a gateway, and compose binds it to localhost.
 - **`unique_emails` uses `count(*)`**, which is fine at this size and would become a maintained counter at much larger scale.

@@ -1,4 +1,4 @@
-// Package email parses a raw Enron message and derives the identity hash used for deduplication.
+// Package email parses a raw RFC 822 email message and derives the identity hash used for deduplication.
 package email
 
 import (

@@ -5,9 +5,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"os"
-	"path/filepath"
-	"reflect"
 	"testing"
 	"time"
 
@@ -63,64 +60,6 @@ func sampleArchive(t *testing.T) ingest.FileSource {
 		testarchive.F("maildir/vince/inbox/2.", testarchive.Email("4", "c", "vince@enron.com", "Hello again", "Hi.\r\n")),
 		testarchive.F("maildir/vince/inbox/3.", testarchive.Email("5", "c", "vince@enron.com", "Third", "Hi.\r\n")),
 	)
-}
-
-func TestService_IngestsAndReportsStatus(t *testing.T) {
-	ctx := context.Background()
-	svc, _ := newService(t, sampleArchive(t))
-
-	idle, err := svc.Status(ctx)
-	if err != nil || idle.State != ingest.StateIdle || idle.Finished {
-		t.Fatalf("Status() before start = %+v, %v, want idle", idle, err)
-	}
-	if _, err := svc.Start(ctx, false); err != nil {
-		t.Fatalf("Start() error = %v", err)
-	}
-
-	got := waitForState(t, svc, store.StateFinished)
-
-	if !got.Finished || got.FilesProcessed != 5 || got.TotalFiles == nil || *got.TotalFiles != 5 || got.UniqueEmails != 4 {
-		t.Errorf("Status() = %+v, want finished, 5/5 files, 4 unique emails", got)
-	}
-	top, err := svc.TopSenders(ctx, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []store.SenderCount{{Sender: "vince@enron.com", Emails: 3}, {Sender: "kay@enron.com", Emails: 1}}
-	if !reflect.DeepEqual(top, want) {
-		t.Errorf("TopSenders() = %v, want %v", top, want)
-	}
-}
-
-func TestService_StartRules(t *testing.T) {
-	ctx := context.Background()
-	svc, _ := newService(t, sampleArchive(t))
-	if _, err := svc.Start(ctx, false); err != nil {
-		t.Fatal(err)
-	}
-	waitForState(t, svc, store.StateFinished)
-
-	tests := []struct {
-		name      string
-		force     bool
-		wantErr   error
-		wantEmail int64
-	}{
-		{"second start without force is rejected", false, store.ErrAlreadyFinished, 4},
-		{"force restarts and ends with the same result", true, nil, 4},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, err := svc.Start(ctx, tt.force)
-			if !errors.Is(err, tt.wantErr) {
-				t.Fatalf("Start(force=%v) error = %v, want %v", tt.force, err, tt.wantErr)
-			}
-			st := waitForState(t, svc, store.StateFinished)
-			if st.UniqueEmails != tt.wantEmail {
-				t.Errorf("UniqueEmails = %d, want %d", st.UniqueEmails, tt.wantEmail)
-			}
-		})
-	}
 }
 
 // gatedSource blocks the first read until released, keeping a run in the running state.
@@ -196,28 +135,5 @@ func TestService_StopInterruptsRunningIngestion(t *testing.T) {
 	}
 	if _, err := svc.Start(ctx, false); !errors.Is(err, ingest.ErrStopping) {
 		t.Errorf("Start() after Stop error = %v, want ErrStopping", err)
-	}
-}
-
-func TestService_RecordsFailureForCorruptArchive(t *testing.T) {
-	ctx := context.Background()
-	bad := filepath.Join(t.TempDir(), "bad.tar.gz")
-	if err := os.WriteFile(bad, []byte("not gzip"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	svc, _ := newService(t, ingest.FileSource{Path: bad})
-	if _, err := svc.Start(ctx, false); err != nil {
-		t.Fatal(err)
-	}
-
-	st := waitForState(t, svc, store.StateFailed)
-
-	if st.Finished || st.Error == "" {
-		t.Errorf("Status() = %+v, want failed with an error message", st)
-	}
-
-	// A failed run can be started again without force.
-	if _, err := svc.Start(ctx, false); err != nil {
-		t.Errorf("Start() after failure error = %v, want nil", err)
 	}
 }

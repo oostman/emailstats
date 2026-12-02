@@ -92,10 +92,22 @@ GET  /top-senders                                        ▼
   heartbeats into the database, and a run whose heartbeat is stale is taken over by the next `POST /start`. A worker that lost
   its run stops writing, because every batch checks the run is still its own. Status is read from the database, so any
   replica gives the same answer.
-- **Lifecycle.** A small in-repo runner, modelled on [go-srvc](https://github.com/go-srvc/srvc), starts modules in order
-  (signal, telemetry, database, ingestion, HTTP) and stops them in reverse, with panic recovery and a shutdown deadline. On
-  `SIGTERM` the API drains, a running ingestion is recorded as `interrupted by shutdown`, and telemetry is flushed last.
+- **Plain `run()` instead of a framework.** `main` only calls `run(ctx, getenv, logOut)`, which sets everything up and cleans
+  up with `defer` in reverse order (the structure follows Mat Ryer's
+  [How I write HTTP services in Go](https://grafana.com/blog/how-i-write-http-services-in-go-after-13-years/)). On `SIGTERM`
+  the API drains, a running ingestion is recorded as `interrupted by shutdown`, the database closes, and telemetry is flushed
+  last. Because `run` takes its environment as arguments, the tests start the whole program and call it over HTTP.
 - **Standard library first.** Only the Postgres driver (pgx) and OpenTelemetry are dependencies.
+
+### Code layout
+
+```
+cmd/emailstats       main, run (wiring and shutdown), config, routes, handlers
+internal/email       parse one email, clean it and hash it
+internal/ingest      archive reader, pipeline, ingestion service and its metrics
+internal/store       all SQL and the migrations
+internal/telemetry   OTLP setup
+```
 
 ### Observability
 
@@ -145,7 +157,8 @@ make lint          # golangci-lint
 EMAIL_DATASET_PATH=data/enron_mail_20150507.tar.gz go test ./internal/email -run Dataset   # parser against the real archive
 ```
 
-Database tests run in an isolated schema each and are skipped when `TEST_DATABASE_URL` is not set.
+Database tests run in an isolated schema each and are skipped when `TEST_DATABASE_URL` is not set. The end-to-end tests in
+`cmd/emailstats` run the whole program through `run()` against a small generated archive.
 
 ## Trade-offs and next steps
 

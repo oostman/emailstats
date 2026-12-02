@@ -194,14 +194,18 @@ func (s *Service) recordOutcome(runID int64, runErr error, took time.Duration, l
 	case errors.Is(runErr, store.ErrRunLost):
 		log.Warn("ingestion abandoned, run was taken over", "duration", took)
 	default:
-		reason := runErr.Error()
-		if s.ctx.Err() != nil {
+		reason, interrupted := runErr.Error(), s.ctx.Err() != nil
+		if interrupted {
 			reason = ReasonShutdown
 		}
 		if err := s.st.FailRun(ctx, runID, reason); err != nil {
 			log.Error("record failure failed", "error", err)
 		}
-		log.Error("ingestion failed", "error", runErr, "duration", took)
+		if interrupted {
+			log.Warn("ingestion interrupted by shutdown", "duration", took)
+		} else {
+			log.Error("ingestion failed", "error", runErr, "duration", took)
+		}
 	}
 }
 

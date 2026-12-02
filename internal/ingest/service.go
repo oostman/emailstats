@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"enrondataset/internal/store"
+	"github.com/oostman/emailstats/internal/store"
 )
 
 // ErrStopping is returned by Start while the service is shutting down.

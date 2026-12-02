@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"enrondataset/internal/email"
-	"enrondataset/internal/store"
+	"github.com/oostman/emailstats/internal/email"
+	"github.com/oostman/emailstats/internal/store"
 )
 
 // BatchWriter persists a batch of parsed emails. store.Store implements it.

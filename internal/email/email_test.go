@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"enrondataset/internal/email"
+	"github.com/oostman/emailstats/internal/email"
 )
 
 // msg builds a raw message from header lines and a body, using CRLF unless lf is true.

@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"enrondataset/internal/ingest"
-	"enrondataset/internal/store"
-	"enrondataset/internal/testdb"
+	"github.com/oostman/emailstats/internal/ingest"
+	"github.com/oostman/emailstats/internal/store"
+	"github.com/oostman/emailstats/internal/testdb"
 )
 
 // rawEmail builds a CRLF message. Copies of one email differ only in messageID and folder.

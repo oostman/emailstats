@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"enrondataset/internal/store"
-	"enrondataset/internal/testdb"
+	"github.com/oostman/emailstats/internal/store"
+	"github.com/oostman/emailstats/internal/testdb"
 )
 
 type dbProvider struct{ db *sql.DB }

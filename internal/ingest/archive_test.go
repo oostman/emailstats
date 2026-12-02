@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"enrondataset/internal/ingest"
+	"github.com/oostman/emailstats/internal/ingest"
 )
 
 // archiveFile describes one entry of a test archive. A name ending in "/" becomes a directory.

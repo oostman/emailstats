@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"enrondataset/internal/sigmod"
+	"github.com/oostman/emailstats/internal/sigmod"
 )
 
 func runAsync(m *sigmod.Mod) <-chan error {

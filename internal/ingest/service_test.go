@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"enrondataset/internal/ingest"
-	"enrondataset/internal/store"
-	"enrondataset/internal/testdb"
+	"github.com/oostman/emailstats/internal/ingest"
+	"github.com/oostman/emailstats/internal/store"
+	"github.com/oostman/emailstats/internal/testdb"
 )
 
 var quietLog = slog.New(slog.NewTextHandler(io.Discard, nil))

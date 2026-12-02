@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"enrondataset/internal/dbmod"
+	"github.com/oostman/emailstats/internal/dbmod"
 )
 
 func TestMod_InitPingStop(t *testing.T) {

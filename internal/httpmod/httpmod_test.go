@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"enrondataset/internal/httpmod"
+	"github.com/oostman/emailstats/internal/httpmod"
 )
 
 func TestMod_ServesUntilStopped(t *testing.T) {

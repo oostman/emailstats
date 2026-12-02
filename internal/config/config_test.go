@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"enrondataset/internal/config"
+	"github.com/oostman/emailstats/internal/config"
 )
 
 func lookupFrom(env map[string]string) func(string) (string, bool) {

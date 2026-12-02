@@ -8,7 +8,7 @@ import (
 	"os"
 	"testing"
 
-	"enrondataset/internal/email"
+	"github.com/oostman/emailstats/internal/email"
 )
 
 // TestDataset_UniqueEmails runs the parser over the real archive when ENRON_DATASET_PATH is set.

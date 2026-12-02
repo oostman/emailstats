@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"time"
 
-	"enrondataset/internal/ingest"
-	"enrondataset/internal/store"
+	"github.com/oostman/emailstats/internal/ingest"
+	"github.com/oostman/emailstats/internal/store"
 )
 
 // topSendersLimit is how many senders GET /top-senders returns.

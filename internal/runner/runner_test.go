@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"enrondataset/internal/runner"
+	"github.com/oostman/emailstats/internal/runner"
 )
 
 type events struct {

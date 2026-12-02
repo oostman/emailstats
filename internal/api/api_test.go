@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"enrondataset/internal/api"
-	"enrondataset/internal/ingest"
-	"enrondataset/internal/store"
+	"github.com/oostman/emailstats/internal/api"
+	"github.com/oostman/emailstats/internal/ingest"
+	"github.com/oostman/emailstats/internal/store"
 )
 
 type fakeIngester struct {

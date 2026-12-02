@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"enrondataset/internal/store"
-	"enrondataset/internal/testdb"
+	"github.com/oostman/emailstats/internal/store"
+	"github.com/oostman/emailstats/internal/testdb"
 )
 
 func TestMigrate_CreatesSchemaAndIsIdempotent(t *testing.T) {

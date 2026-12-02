@@ -1,4 +1,4 @@
-module enrondataset
+module github.com/oostman/emailstats
 
 go 1.27.4
 

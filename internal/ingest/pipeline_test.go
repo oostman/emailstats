@@ -11,18 +11,9 @@ import (
 
 	"github.com/oostman/emailstats/internal/ingest"
 	"github.com/oostman/emailstats/internal/store"
+	"github.com/oostman/emailstats/internal/testarchive"
 	"github.com/oostman/emailstats/internal/testdb"
 )
-
-// rawEmail builds a CRLF message. Copies of one email differ only in messageID and folder.
-func rawEmail(messageID, folder, from, subject, body string) string {
-	return "Message-ID: <" + messageID + ">\r\n" +
-		"Date: Mon, 29 Oct 2001 19:06:38 -0800 (PST)\r\n" +
-		"From: " + from + "\r\n" +
-		"Subject: " + subject + "\r\n" +
-		"X-Folder: " + folder + "\r\n" +
-		"\r\n" + body
-}
 
 func TestProcess_DeduplicatesAcrossFolders(t *testing.T) {
 	ctx := context.Background()
@@ -38,13 +29,13 @@ func TestProcess_DeduplicatesAcrossFolders(t *testing.T) {
 	}
 
 	src := writeArchive(t,
-		archiveFile{"maildir/", ""},
-		archiveFile{"maildir/kay/", ""},
-		archiveFile{"maildir/kay/inbox/1.", rawEmail("1", `\kay\Inbox`, "Kay.Mann@enron.com", "Contract", "Please sign.\r\n")},
-		archiveFile{"maildir/kay/all_documents/9.", rawEmail("2", `\kay\All documents`, "kay.mann@enron.com", "Contract", "Please sign.  \r\n\r\n")},
-		archiveFile{"maildir/vince/inbox/1.", rawEmail("3", `\vince\Inbox`, "kay.mann@enron.com", "Contract", "Please sign.\r\n")},
-		archiveFile{"maildir/vince/inbox/2.", rawEmail("4", `\vince\Inbox`, "vince@enron.com", "Hello", "Different email.\r\n")},
-		archiveFile{"maildir/vince/inbox/3.", "this is not an email"},
+		testarchive.F("maildir/", ""),
+		testarchive.F("maildir/kay/", ""),
+		testarchive.F("maildir/kay/inbox/1.", testarchive.Email("1", `\kay\Inbox`, "Kay.Mann@enron.com", "Contract", "Please sign.\r\n")),
+		testarchive.F("maildir/kay/all_documents/9.", testarchive.Email("2", `\kay\All documents`, "kay.mann@enron.com", "Contract", "Please sign.  \r\n\r\n")),
+		testarchive.F("maildir/vince/inbox/1.", testarchive.Email("3", `\vince\Inbox`, "kay.mann@enron.com", "Contract", "Please sign.\r\n")),
+		testarchive.F("maildir/vince/inbox/2.", testarchive.Email("4", `\vince\Inbox`, "vince@enron.com", "Hello", "Different email.\r\n")),
+		testarchive.F("maildir/vince/inbox/3.", "this is not an email"),
 	)
 
 	var (
@@ -116,7 +107,7 @@ func TestProcess_ReturnsErrRunLostWhenRunWasTakenOver(t *testing.T) {
 	if err := s.FailRun(ctx, run, "taken over"); err != nil {
 		t.Fatal(err)
 	}
-	src := writeArchive(t, archiveFile{"maildir/a/inbox/1.", rawEmail("1", "f", "a@enron.com", "S", "b")})
+	src := writeArchive(t, testarchive.F("maildir/a/inbox/1.", testarchive.Email("1", "f", "a@enron.com", "S", "b")))
 
 	err = ingest.Process(ctx, src, s, run, srcID, ingest.Options{Workers: 2, BatchSize: 1})
 
@@ -133,9 +124,9 @@ func (f failingWriter) InsertBatch(context.Context, int64, int64, []store.Item, 
 
 func TestProcess_Errors(t *testing.T) {
 	boom := errors.New("database down")
-	var many []archiveFile
+	var many []testarchive.File
 	for i := range 200 {
-		many = append(many, archiveFile{fmt.Sprintf("maildir/a/inbox/%d.", i), rawEmail(fmt.Sprint(i), "f", "a@enron.com", fmt.Sprint("S", i), "b")})
+		many = append(many, testarchive.F(fmt.Sprintf("maildir/a/inbox/%d.", i), testarchive.Email(fmt.Sprint(i), "f", "a@enron.com", fmt.Sprint("S", i), "b")))
 	}
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()

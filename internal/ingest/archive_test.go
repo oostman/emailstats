@@ -1,9 +1,6 @@
 package ingest_test
 
 import (
-	"archive/tar"
-	"bytes"
-	"compress/gzip"
 	"context"
 	"errors"
 	"os"
@@ -11,58 +8,29 @@ import (
 	"testing"
 
 	"github.com/oostman/emailstats/internal/ingest"
+	"github.com/oostman/emailstats/internal/testarchive"
 )
 
-// archiveFile describes one entry of a test archive. A name ending in "/" becomes a directory.
-type archiveFile struct{ name, content string }
-
-// writeArchive builds a .tar.gz in a temp dir and returns a Source for it.
-func writeArchive(t *testing.T, files ...archiveFile) ingest.FileSource {
+// writeArchive builds a test archive and returns a Source for it.
+func writeArchive(t *testing.T, files ...testarchive.File) ingest.FileSource {
 	t.Helper()
-	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
-	tw := tar.NewWriter(gz)
-	for _, f := range files {
-		hdr := &tar.Header{Name: f.name, Mode: 0o644, Size: int64(len(f.content)), Typeflag: tar.TypeReg}
-		if f.name[len(f.name)-1] == '/' {
-			hdr = &tar.Header{Name: f.name, Mode: 0o755, Typeflag: tar.TypeDir}
-		}
-		if err := tw.WriteHeader(hdr); err != nil {
-			t.Fatal(err)
-		}
-		if hdr.Typeflag == tar.TypeReg {
-			if _, err := tw.Write([]byte(f.content)); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := gz.Close(); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "test.tar.gz")
-	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return ingest.FileSource{Path: path}
+	return ingest.FileSource{Path: testarchive.Write(t, files...)}
 }
 
 func TestCountFiles(t *testing.T) {
 	tests := []struct {
 		name  string
-		files []archiveFile
+		files []testarchive.File
 		want  int64
 	}{
 		{"empty archive", nil, 0},
-		{"only directories", []archiveFile{{"maildir/", ""}, {"maildir/a/", ""}}, 0},
-		{"files and directories", []archiveFile{
-			{"maildir/", ""},
-			{"maildir/a/", ""},
-			{"maildir/a/inbox/1.", "x"},
-			{"maildir/a/inbox/2.", "y"},
-			{"maildir/b/sent/1.", ""},
+		{"only directories", []testarchive.File{testarchive.F("maildir/", ""), testarchive.F("maildir/a/", "")}, 0},
+		{"files and directories", []testarchive.File{
+			testarchive.F("maildir/", ""),
+			testarchive.F("maildir/a/", ""),
+			testarchive.F("maildir/a/inbox/1.", "x"),
+			testarchive.F("maildir/a/inbox/2.", "y"),
+			testarchive.F("maildir/b/sent/1.", ""),
 		}, 3},
 	}
 	for _, tt := range tests {
@@ -101,7 +69,7 @@ func TestCountFiles_Errors(t *testing.T) {
 }
 
 func TestCountFiles_RejectsCorruptGzipTrailer(t *testing.T) {
-	src := writeArchive(t, archiveFile{"maildir/a/inbox/1.", "x"})
+	src := writeArchive(t, testarchive.F("maildir/a/inbox/1.", "x"))
 	data, err := os.ReadFile(src.Path)
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +85,7 @@ func TestCountFiles_RejectsCorruptGzipTrailer(t *testing.T) {
 }
 
 func TestCountFiles_StopsWhenContextCanceled(t *testing.T) {
-	src := writeArchive(t, archiveFile{"maildir/a/inbox/1.", "x"})
+	src := writeArchive(t, testarchive.F("maildir/a/inbox/1.", "x"))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err := ingest.CountFiles(ctx, src); !errors.Is(err, context.Canceled) {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/oostman/emailstats/internal/ingest"
 	"github.com/oostman/emailstats/internal/store"
+	"github.com/oostman/emailstats/internal/testarchive"
 	"github.com/oostman/emailstats/internal/testdb"
 )
 
@@ -56,11 +57,11 @@ func waitForState(t *testing.T, svc *ingest.Service, want string) ingest.Status 
 
 func sampleArchive(t *testing.T) ingest.FileSource {
 	return writeArchive(t,
-		archiveFile{"maildir/kay/inbox/1.", rawEmail("1", "a", "kay@enron.com", "Contract", "Please sign.\r\n")},
-		archiveFile{"maildir/kay/all_documents/1.", rawEmail("2", "b", "kay@enron.com", "Contract", "Please sign.\r\n")},
-		archiveFile{"maildir/vince/inbox/1.", rawEmail("3", "c", "vince@enron.com", "Hello", "Hi.\r\n")},
-		archiveFile{"maildir/vince/inbox/2.", rawEmail("4", "c", "vince@enron.com", "Hello again", "Hi.\r\n")},
-		archiveFile{"maildir/vince/inbox/3.", rawEmail("5", "c", "vince@enron.com", "Third", "Hi.\r\n")},
+		testarchive.F("maildir/kay/inbox/1.", testarchive.Email("1", "a", "kay@enron.com", "Contract", "Please sign.\r\n")),
+		testarchive.F("maildir/kay/all_documents/1.", testarchive.Email("2", "b", "kay@enron.com", "Contract", "Please sign.\r\n")),
+		testarchive.F("maildir/vince/inbox/1.", testarchive.Email("3", "c", "vince@enron.com", "Hello", "Hi.\r\n")),
+		testarchive.F("maildir/vince/inbox/2.", testarchive.Email("4", "c", "vince@enron.com", "Hello again", "Hi.\r\n")),
+		testarchive.F("maildir/vince/inbox/3.", testarchive.Email("5", "c", "vince@enron.com", "Third", "Hi.\r\n")),
 	)
 }
 

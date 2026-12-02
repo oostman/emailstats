@@ -2,15 +2,15 @@ services:
   postgres:
     image: postgres:17
     environment:
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-enron}
-      POSTGRES_DB: enron
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-emailstats}
+      POSTGRES_DB: emailstats
     ports:
       # Bound to localhost only. Override the host port if 5432 is taken.
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d enron"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d emailstats"]
       interval: 2s
       timeout: 3s
       retries: 15
@@ -21,7 +21,7 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:-enron}@postgres:5432/enron?sslmode=disable
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:-emailstats}@postgres:5432/emailstats?sslmode=disable
       EMAIL_DATASET_PATH: /data/enron_mail_20150507.tar.gz
       # Telemetry is off unless an endpoint is set. `make up-otel` points it at the otel-lgtm service.
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}

@@ -1,7 +1,7 @@
 // Package testdb gives tests an isolated Postgres schema.
 //
 // Tests that need a database are skipped unless TEST_DATABASE_URL is set,
-// for example postgres://postgres:test@localhost:54330/enron?sslmode=disable.
+// for example postgres://postgres:test@localhost:5432/emailstats?sslmode=disable.
 package testdb
 
 import (

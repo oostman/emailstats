@@ -1,7 +1,7 @@
 .PHONY: build run test lint up up-otel down
 
 # Local Postgres for tests and `make run`: docker compose up -d postgres
-DATABASE_URL ?= postgres://postgres:enron@localhost:5432/enron?sslmode=disable
+DATABASE_URL ?= postgres://postgres:emailstats@localhost:5432/emailstats?sslmode=disable
 DATASET_PATH ?= data/enron_mail_20150507.tar.gz
 
 build:

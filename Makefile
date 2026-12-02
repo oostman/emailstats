@@ -1,4 +1,4 @@
-.PHONY: build run test lint up down
+.PHONY: build run test lint up up-otel down
 
 # Local Postgres for tests and `make run`: docker compose up -d postgres
 DATABASE_URL ?= postgres://postgres:enron@localhost:5432/enron?sslmode=disable
@@ -19,5 +19,9 @@ lint:
 up:
 	docker compose up --build
 
+# Same as up, plus Grafana with metrics and traces at http://localhost:3000.
+up-otel:
+	OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-lgtm:4318 docker compose --profile otel up --build
+
 down:
-	docker compose down
+	docker compose --profile otel down

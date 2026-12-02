@@ -1,10 +1,21 @@
 package main
 
 import (
+	"log/slog"
 	"net/http"
 
+	"github.com/oostman/emailstats/internal/ingest"
+	"github.com/oostman/emailstats/internal/store"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
+
+// NewServer returns the HTTP handler for the whole service. Everything that applies to every
+// endpoint is added here, and the endpoints themselves are listed in addRoutes.
+func NewServer(log *slog.Logger, svc *ingest.Service, db *store.Store) http.Handler {
+	mux := http.NewServeMux()
+	addRoutes(mux, log, svc, db)
+	return instrumentHTTP(mux)
+}
 
 // instrumentHTTP records request metrics and spans. Probes are skipped because they would drown out real traffic.
 func instrumentHTTP(next http.Handler) http.Handler {

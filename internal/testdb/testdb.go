@@ -16,9 +16,10 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" driver
 )
 
-// New creates a fresh schema, opens a pool whose search_path points at it, and applies migrate.
-// The schema is dropped when the test ends.
-func New(t *testing.T, migrate func(context.Context, *sql.DB) error) *sql.DB {
+// URL creates a fresh schema and returns a connection URL whose search_path points at it,
+// for tests that open their own connection, such as ones running the whole program.
+// The schema is dropped when the test ends, after cleanups registered later have run.
+func URL(t *testing.T) string {
 	t.Helper()
 	base := lookupURL(t)
 	ctx := context.Background()
@@ -33,6 +34,10 @@ func New(t *testing.T, migrate func(context.Context, *sql.DB) error) *sql.DB {
 	if _, err := admin.ExecContext(ctx, "CREATE SCHEMA "+schema); err != nil {
 		t.Fatalf("create schema: %v", err)
 	}
+	t.Cleanup(func() {
+		_, _ = admin.ExecContext(ctx, "DROP SCHEMA "+schema+" CASCADE")
+		_ = admin.Close()
+	})
 
 	u, err := url.Parse(base)
 	if err != nil {
@@ -41,17 +46,19 @@ func New(t *testing.T, migrate func(context.Context, *sql.DB) error) *sql.DB {
 	q := u.Query()
 	q.Set("search_path", schema)
 	u.RawQuery = q.Encode()
-	db, err := sql.Open("pgx", u.String())
+	return u.String()
+}
+
+// New creates a fresh schema, opens a pool whose search_path points at it, and applies migrate.
+func New(t *testing.T, migrate func(context.Context, *sql.DB) error) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("pgx", URL(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		_ = db.Close()
-		_, _ = admin.ExecContext(ctx, "DROP SCHEMA "+schema+" CASCADE")
-		_ = admin.Close()
-	})
+	t.Cleanup(func() { _ = db.Close() })
 	if migrate != nil {
-		if err := migrate(ctx, db); err != nil {
+		if err := migrate(context.Background(), db); err != nil {
 			t.Fatalf("migrate: %v", err)
 		}
 	}

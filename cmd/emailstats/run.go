@@ -13,7 +13,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/oostman/emailstats/internal/api"
 	"github.com/oostman/emailstats/internal/ingest"
 	"github.com/oostman/emailstats/internal/store"
 	"github.com/oostman/emailstats/internal/telemetry"
@@ -71,7 +70,7 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer) erro
 		return fmt.Errorf("listen on %s: %w", cfg.HTTPAddr, err)
 	}
 	srv := &http.Server{
-		Handler:           instrumentHTTP(api.New(svc, st, log)),
+		Handler:           NewServer(log, svc, st),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	serveErr := make(chan error, 1)

@@ -144,6 +144,29 @@ func TestParse_FoldedSubject(t *testing.T) {
 	}
 }
 
+func TestParse_SubjectIsStorable(t *testing.T) {
+	tests := []struct {
+		name    string
+		subject string
+		want    string
+	}{
+		{"invalid UTF-8 bytes are replaced", "caf\xe9 menu", "caf\uFFFD menu"},
+		{"NUL bytes are removed", "a\x00b", "ab"},
+		{"valid UTF-8 is kept", "Gr\u00fc\u00dfe", "Gr\u00fc\u00dfe"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := email.Parse(msg(false, "x", "From: a@b.com", "Date: x", "Subject: "+tt.subject))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Subject != tt.want {
+				t.Errorf("Subject = %q, want %q", got.Subject, tt.want)
+			}
+		})
+	}
+}
+
 func TestParse_NoHeaders(t *testing.T) {
 	for _, raw := range []string{"", "\n\n body only", "not a header line"} {
 		if _, err := email.Parse([]byte(raw)); !errors.Is(err, email.ErrNoHeaders) {

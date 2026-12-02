@@ -41,8 +41,8 @@ func Parse(raw []byte) (Email, error) {
 	}
 
 	date := headers["date"]
-	subject := headers["subject"]
-	sender := parseSender(headers["from"])
+	subject := storable(headers["subject"])
+	sender := storable(parseSender(headers["from"]))
 
 	cleaned := cleanBody(body, strings.EqualFold(headers["content-transfer-encoding"], "quoted-printable"))
 
@@ -57,6 +57,11 @@ func Parse(raw []byte) (Email, error) {
 		e.SentAt = t
 	}
 	return e, nil
+}
+
+// storable makes a string safe for a Postgres text column: valid UTF-8 and no NUL bytes.
+func storable(s string) string {
+	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", ""), "\uFFFD")
 }
 
 // parseHeaders returns the first value of each header, lowercase keyed, with folded lines joined.

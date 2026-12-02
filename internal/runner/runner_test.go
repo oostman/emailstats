@@ -39,6 +39,7 @@ type fakeMod struct {
 	runPanic  bool
 	stopPanic bool
 	ignore    bool // Run never returns, even after Stop
+	stopHangs bool // Stop never returns
 	done      chan struct{}
 	once      sync.Once
 }
@@ -70,6 +71,9 @@ func (m *fakeMod) Run() error {
 
 func (m *fakeMod) Stop() error {
 	m.ev.add("stop " + m.id)
+	if m.stopHangs {
+		select {}
+	}
 	if m.stopPanic {
 		panic("stop boom")
 	}
@@ -124,6 +128,12 @@ func TestRun_Lifecycle(t *testing.T) {
 			setup:     func(a, b, c *fakeMod) { a.returnNow, c.ignore = true, true },
 			wantErrIs: runner.ErrShutdownTimeout,
 			wantOrder: []string{"init a", "init b", "init c", "stop c", "stop b", "stop a"},
+		},
+		{
+			name:      "Stop that never returns hits the shutdown timeout",
+			setup:     func(a, b, c *fakeMod) { a.returnNow, c.stopHangs = true, true },
+			wantErrIs: runner.ErrShutdownTimeout,
+			wantOrder: []string{"init a", "init b", "init c", "stop c"},
 		},
 	}
 	for _, tt := range tests {

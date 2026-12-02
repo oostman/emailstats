@@ -78,7 +78,17 @@ func Run(opts Options, mods ...Module) error {
 	first := <-results
 	log.Info("module returned, shutting down", "module", initialized[first.idx].ID(), "error", first.err)
 	errs = append(errs, first.err)
-	errs = append(errs, stopAll(log, initialized))
+
+	// One deadline covers both the Stop calls and the wait for Run to return,
+	// so a Stop that never returns cannot hang the shutdown either.
+	var timeout <-chan time.Time
+	if opts.ShutdownTimeout > 0 {
+		timer := time.NewTimer(opts.ShutdownTimeout)
+		defer timer.Stop()
+		timeout = timer.C
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- stopAll(log, initialized) }()
 
 	pending := make(map[int]struct{})
 	for i := range initialized {
@@ -86,25 +96,26 @@ func Run(opts Options, mods ...Module) error {
 	}
 	delete(pending, first.idx)
 
-	var timeout <-chan time.Time
-	if opts.ShutdownTimeout > 0 {
-		timer := time.NewTimer(opts.ShutdownTimeout)
-		defer timer.Stop()
-		timeout = timer.C
-	}
-	for len(pending) > 0 {
+	stopping := true
+	for stopping || len(pending) > 0 {
 		select {
+		case err := <-stopped:
+			errs = append(errs, err)
+			stopping = false
 		case r := <-results:
 			delete(pending, r.idx)
 			errs = append(errs, r.err)
 		case <-timeout:
-			var ids []string
+			var stuck []string
+			if stopping {
+				stuck = append(stuck, "(stop phase)")
+			}
 			for i, m := range initialized {
 				if _, ok := pending[i]; ok {
-					ids = append(ids, m.ID())
+					stuck = append(stuck, m.ID())
 				}
 			}
-			errs = append(errs, fmt.Errorf("%w: still running: %s", ErrShutdownTimeout, strings.Join(ids, ", ")))
+			errs = append(errs, fmt.Errorf("%w: still running: %s", ErrShutdownTimeout, strings.Join(stuck, ", ")))
 			return errors.Join(errs...)
 		}
 	}

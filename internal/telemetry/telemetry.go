@@ -23,7 +23,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 )
 
-const defaultServiceName = "enron"
+const defaultServiceName = "emailstats"
 
 // flushTimeout bounds how long Stop waits to deliver buffered telemetry.
 const flushTimeout = 5 * time.Second

@@ -90,8 +90,8 @@ GET  /top-senders                                        ▼
 ### Observability
 
 OpenTelemetry over OTLP, configured with the standard `OTEL_*` variables and **off unless
-`OTEL_EXPORTER_OTLP_ENDPOINT` is set**. Metrics: `enron.files.processed`, `enron.files.skipped`, `enron.emails.inserted`,
-`enron.emails.duplicate`, `enron.ingest.running`, `enron.batch.duration`, `enron.ingest.duration`, plus HTTP request
+`OTEL_EXPORTER_OTLP_ENDPOINT` is set**. Metrics: `emailstats.files.processed`, `emailstats.files.skipped`, `emailstats.emails.inserted`,
+`emailstats.emails.duplicate`, `emailstats.ingest.running`, `emailstats.batch.duration`, `emailstats.ingest.duration`, plus HTTP request
 metrics. Traces: one `ingest.run` trace with a span per batch, and one per HTTP request. The health probes are
 left out of the HTTP metrics and traces. Logs are JSON on stdout.
 Pointing the endpoint at any other OTLP backend needs no code change.

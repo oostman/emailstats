@@ -95,22 +95,22 @@ func TestService_EmitsMetricsAndSpans(t *testing.T) {
 		t.Fatal(err)
 	}
 	counters := map[string]int64{
-		"enron.files.processed":  5,
-		"enron.files.skipped":    0,
-		"enron.emails.inserted":  4,
-		"enron.emails.duplicate": 1,
-		"enron.ingest.running":   0,
+		"emailstats.files.processed":  5,
+		"emailstats.files.skipped":    0,
+		"emailstats.emails.inserted":  4,
+		"emailstats.emails.duplicate": 1,
+		"emailstats.ingest.running":   0,
 	}
 	for name, want := range counters {
 		if got := sumOf(t, rm, name); got != want {
 			t.Errorf("%s = %d, want %d", name, got, want)
 		}
 	}
-	if n := histogramCount(t, rm, "enron.ingest.duration", attribute.String("outcome", "finished")); n != 1 {
-		t.Errorf("enron.ingest.duration with outcome=finished count = %d, want 1", n)
+	if n := histogramCount(t, rm, "emailstats.ingest.duration", attribute.String("outcome", "finished")); n != 1 {
+		t.Errorf("emailstats.ingest.duration with outcome=finished count = %d, want 1", n)
 	}
-	if n := histogramCount(t, rm, "enron.batch.duration"); n != 3 { // 5 files in batches of 2
-		t.Errorf("enron.batch.duration count = %d, want 3", n)
+	if n := histogramCount(t, rm, "emailstats.batch.duration"); n != 3 { // 5 files in batches of 2
+		t.Errorf("emailstats.batch.duration count = %d, want 3", n)
 	}
 
 	spans := map[string]int{}

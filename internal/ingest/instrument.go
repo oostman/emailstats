@@ -39,14 +39,14 @@ func newInstruments(m metric.Meter, t trace.Tracer) (*instruments, error) {
 		err = firstErr(err, e, name)
 		return h
 	}
-	i.filesProcessed = counter("enron.files.processed", "Archive files processed", "{file}")
-	i.filesSkipped = counter("enron.files.skipped", "Archive files that were not usable emails", "{file}")
-	i.emailsInserted = counter("enron.emails.inserted", "Unique emails stored", "{email}")
-	i.emailsDuplicate = counter("enron.emails.duplicate", "Emails skipped because an identical one was already stored", "{email}")
-	i.batchDuration = histogram("enron.batch.duration", "Time to write one batch to the database")
-	i.runDuration = histogram("enron.ingest.duration", "Duration of an ingestion run")
-	run, e := m.Int64UpDownCounter("enron.ingest.running", metric.WithDescription("Ingestions currently running"), metric.WithUnit("{run}"))
-	err = firstErr(err, e, "enron.ingest.running")
+	i.filesProcessed = counter("emailstats.files.processed", "Archive files processed", "{file}")
+	i.filesSkipped = counter("emailstats.files.skipped", "Archive files that were not usable emails", "{file}")
+	i.emailsInserted = counter("emailstats.emails.inserted", "Unique emails stored", "{email}")
+	i.emailsDuplicate = counter("emailstats.emails.duplicate", "Emails skipped because an identical one was already stored", "{email}")
+	i.batchDuration = histogram("emailstats.batch.duration", "Time to write one batch to the database")
+	i.runDuration = histogram("emailstats.ingest.duration", "Duration of an ingestion run")
+	run, e := m.Int64UpDownCounter("emailstats.ingest.running", metric.WithDescription("Ingestions currently running"), metric.WithUnit("{run}"))
+	err = firstErr(err, e, "emailstats.ingest.running")
 	i.running = run
 	return i, err
 }

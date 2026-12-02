@@ -1,0 +1,52 @@
+// Command enron serves the Enron email ingestion API.
+package main
+
+import (
+	"fmt"
+	"log/slog"
+	"os"
+	"time"
+
+	"github.com/oostman/emailstats/internal/api"
+	"github.com/oostman/emailstats/internal/config"
+	"github.com/oostman/emailstats/internal/dbmod"
+	"github.com/oostman/emailstats/internal/httpmod"
+	"github.com/oostman/emailstats/internal/ingest"
+	"github.com/oostman/emailstats/internal/runner"
+	"github.com/oostman/emailstats/internal/sigmod"
+	"github.com/oostman/emailstats/internal/store"
+)
+
+// finalizeBudget is extra time after the HTTP drain for a running ingestion to record that it was
+// interrupted. The hard limit for the whole shutdown is SHUTDOWN_TIMEOUT plus this budget.
+const finalizeBudget = 15 * time.Second
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "enron:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := config.Load(os.LookupEnv)
+	if err != nil {
+		return fmt.Errorf("configuration: %w", err)
+	}
+	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	slog.SetDefault(log)
+
+	db := dbmod.New(cfg.DatabaseURL, store.Migrate)
+	svc := ingest.NewService(store.New(db), ingest.FileSource{Path: cfg.DatasetPath}, ingest.Settings{
+		Workers:           cfg.Workers,
+		BatchSize:         cfg.BatchSize,
+		HeartbeatInterval: cfg.HeartbeatInterval,
+		StaleAfter:        cfg.StaleAfter,
+	}, log)
+	srv := httpmod.New(cfg.HTTPAddr, api.New(svc, db, log), cfg.ShutdownTimeout)
+
+	// Modules start in this order and stop in reverse: HTTP drains first, then a running
+	// ingestion is recorded as interrupted, and only then does the database close.
+	return runner.Run(runner.Options{ShutdownTimeout: cfg.ShutdownTimeout + finalizeBudget, Logger: log},
+		sigmod.New(), db, svc, srv)
+}

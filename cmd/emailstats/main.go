@@ -1,4 +1,4 @@
-// Command enron serves the Enron email ingestion API.
+// Command emailstats serves the email ingestion and statistics API.
 package main
 
 import (
@@ -26,7 +26,7 @@ const finalizeBudget = 15 * time.Second
 
 func main() {
 	if err := run(); err != nil {
-		fmt.Fprintln(os.Stderr, "enron:", err)
+		fmt.Fprintln(os.Stderr, "emailstats:", err)
 		os.Exit(1)
 	}
 }

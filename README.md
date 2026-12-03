@@ -40,8 +40,11 @@ Set `DATASET_PATH` if the archive lives elsewhere. It must exist and be readable
 are bound to localhost. You can override `POSTGRES_PORT`, `HTTP_PORT`, and `POSTGRES_PASSWORD`. Changing the password setting
 does not change the password in an already-initialized PostgreSQL volume.
 
-`make up` starts the app, PostgreSQL, and the OpenTelemetry stack. Open Grafana at <http://localhost:3000> (admin / admin)
-to view metrics and traces. Stop the stack with `docker compose down`.
+`make up` starts the app, PostgreSQL, and the OpenTelemetry stack. Open Grafana at <http://localhost:3000>; its home page
+is the emailstats dashboard (ingestion totals and throughput, batch latency, HTTP traffic, recent run traces, and service
+logs). Log records written during a run carry its trace ID, so you can jump between a log line and its trace. The image's
+sample dashboards and its unused Pyroscope data source are replaced by the files in `grafana/`. Stop the stack with
+`docker compose down`.
 
 ```jsonc
 // GET /status while running
@@ -136,7 +139,8 @@ OpenTelemetry over OTLP, configured with the standard `OTEL_*` variables and **o
 `OTEL_EXPORTER_OTLP_ENDPOINT` is set**. Metrics: `emailstats.files.processed`, `emailstats.files.skipped`, `emailstats.emails.inserted`,
 `emailstats.emails.duplicate`, `emailstats.ingest.running`, `emailstats.batch.duration`, `emailstats.ingest.duration`, plus HTTP request
 metrics. Traces: one `ingest.run` trace with a span per batch, and one per HTTP request. The health probes are
-left out of the HTTP metrics and traces. Logs are JSON on stdout.
+left out of the HTTP metrics and traces. Logs are JSON on stdout and, when export is enabled, also sent over OTLP; records
+logged during a run or a failed request include the trace ID.
 Pointing the endpoint at any other OTLP backend needs no code change.
 
 ### Configuration

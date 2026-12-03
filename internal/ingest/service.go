@@ -142,10 +142,11 @@ func (s *Service) Start(ctx context.Context) (int64, error) {
 func (s *Service) execute(runID int64) {
 	defer s.wg.Done()
 	log := s.log.With("run_id", runID)
-	log.Info("ingestion started")
 	started := time.Now()
 
+	// Logging with the run's context gives each log record the run's trace ID.
 	runCtx, span := s.ins.startRun(s.ctx, runID)
+	log.InfoContext(runCtx, "ingestion started")
 	ctx, cancel := context.WithCancelCause(runCtx)
 	var heartbeat sync.WaitGroup
 	heartbeat.Add(1)
@@ -162,7 +163,7 @@ func (s *Service) execute(runID int64) {
 	cancel(nil)
 	heartbeat.Wait()
 	took := time.Since(started)
-	outcome := s.recordOutcome(runID, err, took, log)
+	outcome := s.recordOutcome(context.WithoutCancel(runCtx), runID, err, took, log)
 	s.ins.endRun(runCtx, span, outcome, err, took)
 }
 
@@ -186,7 +187,7 @@ func (s *Service) countAndProcess(ctx context.Context, runID int64, log *slog.Lo
 	if _, err := raw.Seek(0, io.SeekStart); err != nil {
 		return fmt.Errorf("rewind archive: %w", err)
 	}
-	log.Info("counted files", "total_files", total)
+	log.InfoContext(ctx, "counted files", "total_files", total)
 
 	writer := tracedWriter{inner: s.st, tracer: s.ins.tracer}
 	return Process(ctx, raw, writer, runID, s.sourceID, Options{
@@ -213,7 +214,7 @@ func (s *Service) heartbeatUntilDone(ctx context.Context, cancel context.CancelC
 				cancel(err)
 				return
 			case err != nil && ctx.Err() == nil:
-				log.Warn("heartbeat failed", "error", err)
+				log.WarnContext(ctx, "heartbeat failed", "error", err)
 			}
 		}
 	}
@@ -227,9 +228,9 @@ const (
 	outcomeLost        = "lost"
 )
 
-// recordOutcome writes the final state and returns the outcome. It uses a fresh context
-// because the run's own may be canceled.
-func (s *Service) recordOutcome(runID int64, runErr error, took time.Duration, log *slog.Logger) string {
+// recordOutcome writes the final state and returns the outcome. The database writes use a fresh
+// context because the run's own may be canceled; logCtx only carries the run's trace.
+func (s *Service) recordOutcome(logCtx context.Context, runID int64, runErr error, took time.Duration, log *slog.Logger) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -239,13 +240,13 @@ func (s *Service) recordOutcome(runID int64, runErr error, took time.Duration, l
 			if errors.Is(err, store.ErrRunLost) {
 				return outcomeLost
 			}
-			log.Error("record finish failed", "error", err)
+			log.ErrorContext(logCtx, "record finish failed", "error", err)
 			return outcomeFailed
 		}
-		log.Info("ingestion finished", "duration", took)
+		log.InfoContext(logCtx, "ingestion finished", "duration", took)
 		return outcomeFinished
 	case errors.Is(runErr, store.ErrRunLost):
-		log.Warn("ingestion abandoned, run was taken over", "duration", took)
+		log.WarnContext(logCtx, "ingestion abandoned, run was taken over", "duration", took)
 		return outcomeLost
 	default:
 		reason, interrupted := runErr.Error(), s.ctx.Err() != nil
@@ -255,13 +256,13 @@ func (s *Service) recordOutcome(runID int64, runErr error, took time.Duration, l
 			reason = store.ErrArchiveChanged.Error()
 		}
 		if err := s.st.FailRun(ctx, runID, reason); err != nil {
-			log.Error("record failure failed", "error", err)
+			log.ErrorContext(logCtx, "record failure failed", "error", err)
 		}
 		if interrupted {
-			log.Warn("ingestion interrupted by shutdown", "duration", took)
+			log.WarnContext(logCtx, "ingestion interrupted by shutdown", "duration", took)
 			return outcomeInterrupted
 		}
-		log.Error("ingestion failed", "error", runErr, "duration", took)
+		log.ErrorContext(logCtx, "ingestion failed", "error", runErr, "duration", took)
 		return outcomeFailed
 	}
 }

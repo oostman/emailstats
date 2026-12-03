@@ -36,7 +36,7 @@ func handleStart(log *slog.Logger, svc *ingest.Service) http.Handler {
 		case errors.Is(err, ingest.ErrStopping):
 			encodeError(w, http.StatusServiceUnavailable, "service is shutting down")
 		default:
-			internalError(w, log, "start ingestion", err)
+			internalError(w, r, log, "start ingestion", err)
 		}
 	})
 }
@@ -46,7 +46,7 @@ func handleStatus(log *slog.Logger, svc *ingest.Service) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		st, err := svc.Status(r.Context())
 		if err != nil {
-			internalError(w, log, "read status", err)
+			internalError(w, r, log, "read status", err)
 			return
 		}
 		st.Error = publicReason(st.Error)
@@ -59,7 +59,7 @@ func handleTopSenders(log *slog.Logger, svc *ingest.Service) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		senders, err := svc.TopSenders(r.Context(), topSendersLimit)
 		if err != nil {
-			internalError(w, log, "read top senders", err)
+			internalError(w, r, log, "read top senders", err)
 			return
 		}
 		encode(w, http.StatusOK, senders)
@@ -103,8 +103,9 @@ func publicReason(stored string) string {
 }
 
 // internalError logs the cause and returns a generic message so internals do not leak.
-func internalError(w http.ResponseWriter, log *slog.Logger, action string, err error) {
-	log.Error("request failed", "action", action, "error", err)
+// It logs with the request context, so the record carries the request's trace ID.
+func internalError(w http.ResponseWriter, r *http.Request, log *slog.Logger, action string, err error) {
+	log.ErrorContext(r.Context(), "request failed", "action", action, "error", err)
 	encodeError(w, http.StatusInternalServerError, "internal error")
 }
 

@@ -1,0 +1,9 @@
+# Replaces the image's default dashboards with the emailstats dashboard only.
+apiVersion: 1
+
+providers:
+  - name: emailstats
+    type: file
+    disableDeletion: true
+    options:
+      path: /otel-lgtm/emailstats-dashboard.json

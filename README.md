@@ -27,7 +27,7 @@ You need Docker and an email archive. For the Enron dataset (not included, about
 
 ```sh
 mkdir -p data && curl -o data/enron_mail_20150507.tar.gz https://www.cs.cmu.edu/~enron/enron_mail_20150507.tar.gz
-docker compose up --build          # or: make up
+make up
 ```
 
 ```sh
@@ -40,7 +40,11 @@ Set `DATASET_PATH` if the archive lives elsewhere. It must exist and be readable
 are bound to localhost. You can override `POSTGRES_PORT`, `HTTP_PORT`, and `POSTGRES_PASSWORD`. Changing the password setting
 does not change the password in an already-initialized PostgreSQL volume.
 
-For metrics, traces and a Grafana UI, run `make up-otel` and open <http://localhost:3000> (admin / admin).
+`make up` starts the app, PostgreSQL, and the OpenTelemetry stack. Open Grafana at <http://localhost:3000>; its home page
+is the emailstats dashboard (ingestion totals and throughput, batch latency, HTTP traffic, recent run traces, and service
+logs). Log records written during a run carry its trace ID, so you can jump between a log line and its trace. The image's
+sample dashboards and its unused Pyroscope data source are replaced by the files in `grafana/`. Stop the stack with
+`docker compose down`.
 
 ```jsonc
 // GET /status while running
@@ -60,9 +64,10 @@ make reset-db
 curl -X POST http://localhost:8080/start
 ```
 
-`make reset-db` needs the local Go toolchain and a reachable PostgreSQL database. It clears emails, sender counts, and run
+`make reset-db` runs in the app container and uses its database connection. It clears emails, sender counts, and run
 history. It preserves the archive, schema, and registered source locations, and refuses to reset while an active run holds
-the ingestion slot. It uses the same host database connection as `make run`; set `DATABASE_URL` if you use another database.
+the ingestion slot. If the app container is stopped, set `DATABASE_URL` and run `go run ./cmd/emailstats reset-db` against
+the reachable database instead.
 `POST /start?force=true` is no longer supported.
 
 To retry a failed run without clearing partial results, call `POST /start` with the same archive. If there are already
@@ -134,7 +139,8 @@ OpenTelemetry over OTLP, configured with the standard `OTEL_*` variables and **o
 `OTEL_EXPORTER_OTLP_ENDPOINT` is set**. Metrics: `emailstats.files.processed`, `emailstats.files.skipped`, `emailstats.emails.inserted`,
 `emailstats.emails.duplicate`, `emailstats.ingest.running`, `emailstats.batch.duration`, `emailstats.ingest.duration`, plus HTTP request
 metrics. Traces: one `ingest.run` trace with a span per batch, and one per HTTP request. The health probes are
-left out of the HTTP metrics and traces. Logs are JSON on stdout.
+left out of the HTTP metrics and traces. Logs are JSON on stdout and, when export is enabled, also sent over OTLP; records
+logged during a run or a failed request include the trace ID.
 Pointing the endpoint at any other OTLP backend needs no code change.
 
 ### Configuration
@@ -171,13 +177,13 @@ The top 10 matches an independent Python implementation of the same rules.
 
 ```sh
 docker compose up -d --wait postgres
-make test          # race detector; database tests need the compose Postgres (TEST_DATABASE_URL)
-make lint          # golangci-lint
+TEST_DATABASE_URL='postgres://postgres:emailstats@localhost:5432/emailstats?sslmode=disable' go test -race ./...
+golangci-lint run ./...
 EMAIL_DATASET_PATH="$PWD/data/enron_mail_20150507.tar.gz" go test ./internal/email -run Dataset
 ```
 
-Database tests run in an isolated schema and are skipped when `go test` runs without `TEST_DATABASE_URL`. `make test` uses
-the local database by default and honors `TEST_DATABASE_URL` when supplied. CI uses small fixtures; the full Enron parser
+Database tests run in an isolated schema and are skipped when `go test` runs without `TEST_DATABASE_URL`. Adjust the URL
+if you override the Compose database port or password. CI uses small fixtures; the full Enron parser
 check is opt-in. End-to-end tests in `cmd/emailstats` call `run()` against a generated archive and real Postgres.
 
 ## Trade-offs and next steps

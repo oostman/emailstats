@@ -25,8 +25,7 @@ services:
       DATABASE_URL: postgres://postgres@postgres:5432/emailstats?sslmode=disable
       PGPASSWORD: ${POSTGRES_PASSWORD:-emailstats}
       EMAIL_DATASET_PATH: /data/enron_mail_20150507.tar.gz
-      # Telemetry is off unless an endpoint is set. `make up-otel` points it at the otel-lgtm service.
-      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-lgtm:4318}
       OTEL_METRIC_EXPORT_INTERVAL: "5000"
     ports:
       # The API is unauthenticated, so keep it on localhost.
@@ -40,11 +39,18 @@ services:
         bind:
           create_host_path: false
 
-  # Grafana, Prometheus (metrics), Tempo (traces) and Loki in one container, fed over OTLP.
-  # Started with `make up-otel`. Open Grafana at http://localhost:3000 (admin / admin).
+  # Grafana, Prometheus (metrics), Tempo (traces) and Loki (logs) in one container, fed over OTLP.
+  # Open Grafana at http://localhost:3000; the emailstats dashboard is the home page.
   otel-lgtm:
-    profiles: ["otel"]
     image: grafana/otel-lgtm:0.41.2
+    environment:
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /otel-lgtm/emailstats-dashboard.json
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      # Replace the image's default dashboards and data sources with ours.
+      - ./grafana/dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/grafana-dashboards.yaml:ro
+      - ./grafana/datasources.yaml:/otel-lgtm/grafana/conf/provisioning/datasources/grafana-datasources.yaml:ro
+      - ./grafana/emailstats.json:/otel-lgtm/emailstats-dashboard.json:ro
     ports:
       - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
 

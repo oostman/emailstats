@@ -52,7 +52,13 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer) erro
 	if err != nil {
 		return err
 	}
-	defer st.Close() //nolint:errcheck
+	// Do not block on DB.Close once the shutdown budget has expired.
+	closeStore := true
+	defer func() {
+		if closeStore {
+			_ = st.Close()
+		}
+	}()
 
 	svc, err := ingest.NewService(ctx, st, ingest.FileSource{Path: cfg.DatasetPath}, ingest.Settings{
 		Workers:           cfg.Workers,
@@ -63,7 +69,6 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer) erro
 	if err != nil {
 		return fmt.Errorf("ingest service: %w", err)
 	}
-	defer svc.Wait()
 
 	ln, err := net.Listen("tcp", cfg.HTTPAddr)
 	if err != nil {
@@ -72,25 +77,34 @@ func run(ctx context.Context, getenv func(string) string, logOut io.Writer) erro
 	srv := &http.Server{
 		Handler:           NewServer(log, svc, st),
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()
 	log.Info("listening", "addr", ln.Addr().String())
 
+	var serveFailure error
 	select {
 	case err := <-serveErr:
-		cancel()
-		_ = srv.Close()
-		return fmt.Errorf("http server: %w", err)
+		if !errors.Is(err, http.ErrServerClosed) {
+			serveFailure = fmt.Errorf("http server: %w", err)
+		}
 	case <-ctx.Done():
 	}
+	cancel()
 	log.Info("shutting down")
 
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancelShutdown()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		// Drain timed out: drop remaining connections so the process can exit.
-		return errors.Join(fmt.Errorf("http shutdown: %w", err), srv.Close())
+	httpErr := srv.Shutdown(shutdownCtx)
+	if httpErr != nil {
+		httpErr = errors.Join(fmt.Errorf("http shutdown: %w", httpErr), srv.Close())
 	}
-	return nil
+	if err := svc.Wait(shutdownCtx); err != nil {
+		closeStore = false
+		return errors.Join(serveFailure, httpErr, fmt.Errorf("ingestion shutdown: %w", err))
+	}
+	return errors.Join(serveFailure, httpErr)
 }

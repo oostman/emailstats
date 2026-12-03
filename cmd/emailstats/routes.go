@@ -14,5 +14,5 @@ func addRoutes(mux *http.ServeMux, log *slog.Logger, svc *ingest.Service, db *st
 	mux.Handle("GET /status", handleStatus(log, svc))
 	mux.Handle("GET /top-senders", handleTopSenders(log, svc))
 	mux.Handle("GET /healthz", handleHealthz())
-	mux.Handle("GET /readyz", handleReadyz(log, db))
+	mux.Handle("GET /readyz", handleReadyz(log, svc, db))
 }

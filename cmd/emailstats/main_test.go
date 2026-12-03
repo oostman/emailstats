@@ -1,11 +1,14 @@
 package main
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"testing"
 )
 
 func TestSpanName(t *testing.T) {
+	mux := http.NewServeMux()
+	addRoutes(mux, nil, nil, nil)
 	tests := []struct {
 		method, target, want string
 	}{
@@ -18,7 +21,7 @@ func TestSpanName(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.method+" "+tt.target, func(t *testing.T) {
-			if got := spanName(httptest.NewRequest(tt.method, tt.target, nil)); got != tt.want {
+			if got := spanName(mux, httptest.NewRequest(tt.method, tt.target, nil)); got != tt.want {
 				t.Errorf("spanName() = %q, want %q", got, tt.want)
 			}
 		})

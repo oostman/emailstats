@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/oostman/emailstats/internal/ingest"
@@ -16,27 +15,24 @@ import (
 // topSendersLimit is how many senders GET /top-senders returns.
 const topSendersLimit = 10
 
-// handleStart begins an ingestion. A second start is rejected while one runs or after one finished,
-// unless ?force=true, which discards the stored emails and starts over.
+// handleStart begins an ingestion. Resetting previously imported data is an offline command.
 func handleStart(log *slog.Logger, svc *ingest.Service) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		force := false
-		if v := r.URL.Query().Get("force"); v != "" {
-			var err error
-			if force, err = strconv.ParseBool(v); err != nil {
-				encodeError(w, http.StatusBadRequest, "force must be true or false")
-				return
-			}
+		if r.URL.Query().Has("force") {
+			encodeError(w, http.StatusBadRequest, "force is no longer supported; use make reset-db")
+			return
 		}
 
-		runID, err := svc.Start(r.Context(), force)
+		runID, err := svc.Start(r.Context())
 		switch {
 		case err == nil:
 			encode(w, http.StatusAccepted, map[string]any{"run_id": runID, "state": store.StateRunning})
 		case errors.Is(err, store.ErrRunActive):
 			encodeError(w, http.StatusConflict, "an ingestion is already running")
 		case errors.Is(err, store.ErrAlreadyFinished):
-			encodeError(w, http.StatusConflict, "ingestion already finished, use ?force=true to start over")
+			encodeError(w, http.StatusConflict, "ingestion already finished, use make reset-db to start over")
+		case errors.Is(err, store.ErrArchiveChanged):
+			encodeError(w, http.StatusConflict, "archive changed; use make reset-db before importing it")
 		case errors.Is(err, ingest.ErrStopping):
 			encodeError(w, http.StatusServiceUnavailable, "service is shutting down")
 		default:
@@ -76,8 +72,12 @@ func handleHealthz() http.Handler {
 	})
 }
 
-func handleReadyz(log *slog.Logger, db *store.Store) http.Handler {
+func handleReadyz(log *slog.Logger, svc *ingest.Service, db *store.Store) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if svc.Stopping() {
+			encodeError(w, http.StatusServiceUnavailable, "service is shutting down")
+			return
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
 		if err := db.Ping(ctx); err != nil {
@@ -96,7 +96,7 @@ const genericFailure = "ingestion failed, see service logs"
 // error message from a dependency, which can contain file paths or database details.
 func publicReason(stored string) string {
 	switch stored {
-	case "", ingest.ReasonShutdown, store.ReasonHeartbeatLost:
+	case "", ingest.ReasonShutdown, store.ReasonHeartbeatLost, store.ErrArchiveChanged.Error():
 		return stored
 	}
 	return genericFailure

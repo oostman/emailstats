@@ -81,11 +81,11 @@ func TestService_EmitsMetricsAndSpans(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Start(ctx, false); err != nil {
+	if _, err := svc.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
 	waitForState(t, svc, store.StateFinished)
-	svc.Wait() // returns once the run has recorded its outcome
+	_ = svc.Wait(context.Background()) // returns once the run has recorded its outcome
 
 	var rm metricdata.ResourceMetrics
 	if err := reader.Collect(ctx, &rm); err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"sync"
 	"time"
@@ -93,29 +94,46 @@ func NewService(ctx context.Context, st *store.Store, src Source, set Settings, 
 
 const instrumentationName = "github.com/oostman/emailstats/internal/ingest"
 
-// Wait blocks until a running ingestion has recorded its outcome, and makes later Start calls fail.
-// Cancel the context passed to NewService first, or Wait only returns when the ingestion finishes.
-func (s *Service) Wait() {
+// Wait refuses new starts and waits for admitted runs to record their outcome.
+func (s *Service) Wait(ctx context.Context) error {
 	s.mu.Lock()
 	s.stopped = true
 	s.mu.Unlock()
-	s.wg.Wait()
+	done := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
-// Start begins an ingestion in the background and returns its run id.
-// It returns store.ErrRunActive if one is already running and store.ErrAlreadyFinished if the
-// latest one finished and force is false. Force discards stored emails and starts over.
-func (s *Service) Start(ctx context.Context, force bool) (int64, error) {
+// Stopping reports whether the service is shutting down.
+func (s *Service) Stopping() bool { return s.ctx.Err() != nil }
+
+// Start claims a run that will continue independently of the HTTP request.
+func (s *Service) Start(ctx context.Context) (int64, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.stopped || s.ctx.Err() != nil {
+	if s.stopped || s.Stopping() {
+		s.mu.Unlock()
 		return 0, ErrStopping
 	}
-	runID, err := s.st.StartRun(ctx, s.sourceID, force, s.set.StaleAfter)
+	s.wg.Add(1)
+	s.mu.Unlock()
+
+	// Do not let a client disconnect cancel a commit after it may have succeeded.
+	// Shutdown waits for this admission, and execute sees the service cancellation.
+	claimCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	runID, err := s.st.StartRun(claimCtx, s.sourceID, s.set.StaleAfter)
 	if err != nil {
+		s.wg.Done()
 		return 0, err
 	}
-	s.wg.Add(1)
 	go s.execute(runID)
 	return runID, nil
 }
@@ -149,20 +167,29 @@ func (s *Service) execute(runID int64) {
 }
 
 func (s *Service) countAndProcess(ctx context.Context, runID int64, log *slog.Logger) error {
+	raw, closeArchive, err := openArchive(ctx, s.src)
+	if err != nil {
+		return err
+	}
+	defer closeArchive()
+
 	countCtx, countSpan := s.ins.tracer.Start(ctx, "ingest.count_files")
-	total, err := CountFiles(countCtx, s.src)
+	total, hash, err := countAndHashArchive(countCtx, raw)
 	countSpan.SetAttributes(attribute.Int64("total_files", total))
 	countSpan.End()
 	if err != nil {
 		return fmt.Errorf("count files: %w", err)
 	}
-	if err := s.st.SetTotalFiles(ctx, runID, total); err != nil {
+	if err := s.st.SetArchive(ctx, runID, total, hash); err != nil {
 		return err
+	}
+	if _, err := raw.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("rewind archive: %w", err)
 	}
 	log.Info("counted files", "total_files", total)
 
 	writer := tracedWriter{inner: s.st, tracer: s.ins.tracer}
-	return Process(ctx, s.src, writer, runID, s.sourceID, Options{
+	return Process(ctx, raw, writer, runID, s.sourceID, Options{
 		Workers:   s.set.Workers,
 		BatchSize: s.set.BatchSize,
 		OnBatch:   func(b BatchStats) { s.ins.recordBatch(ctx, b) },
@@ -178,7 +205,9 @@ func (s *Service) heartbeatUntilDone(ctx context.Context, cancel context.CancelC
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			err := s.st.Heartbeat(ctx, runID)
+			pingCtx, stopPing := context.WithTimeout(ctx, s.set.HeartbeatInterval)
+			err := s.st.Heartbeat(pingCtx, runID, s.set.StaleAfter)
+			stopPing()
 			switch {
 			case errors.Is(err, store.ErrRunLost):
 				cancel(err)
@@ -207,6 +236,9 @@ func (s *Service) recordOutcome(runID int64, runErr error, took time.Duration, l
 	switch {
 	case runErr == nil:
 		if err := s.st.FinishRun(ctx, runID); err != nil {
+			if errors.Is(err, store.ErrRunLost) {
+				return outcomeLost
+			}
 			log.Error("record finish failed", "error", err)
 			return outcomeFailed
 		}
@@ -219,6 +251,8 @@ func (s *Service) recordOutcome(runID int64, runErr error, took time.Duration, l
 		reason, interrupted := runErr.Error(), s.ctx.Err() != nil
 		if interrupted {
 			reason = ReasonShutdown
+		} else if errors.Is(runErr, store.ErrArchiveChanged) {
+			reason = store.ErrArchiveChanged.Error()
 		}
 		if err := s.st.FailRun(ctx, runID, reason); err != nil {
 			log.Error("record failure failed", "error", err)
@@ -234,9 +268,6 @@ func (s *Service) recordOutcome(runID int64, runErr error, took time.Duration, l
 
 // Status reports the latest ingestion.
 func (s *Service) Status(ctx context.Context) (Status, error) {
-	if err := s.st.ExpireStaleRuns(ctx, s.set.StaleAfter); err != nil {
-		return Status{}, err
-	}
 	run, err := s.st.LatestRun(ctx)
 	if err != nil {
 		return Status{}, err
@@ -244,17 +275,13 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	if run == nil {
 		return Status{State: StateIdle}, nil
 	}
-	unique, err := s.st.UniqueEmails(ctx)
-	if err != nil {
-		return Status{}, err
-	}
 	return Status{
 		RunID:          run.ID,
 		State:          run.State,
 		Finished:       run.State == store.StateFinished,
 		FilesProcessed: run.FilesProcessed,
 		TotalFiles:     run.TotalFiles,
-		UniqueEmails:   unique,
+		UniqueEmails:   run.UniqueEmails,
 		Skipped:        run.Skipped,
 		StartedAt:      &run.StartedAt,
 		FinishedAt:     run.FinishedAt,

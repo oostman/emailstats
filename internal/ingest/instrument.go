@@ -34,8 +34,9 @@ func newInstruments(m metric.Meter, t trace.Tracer) (*instruments, error) {
 		err = firstErr(err, e, name)
 		return c
 	}
-	histogram := func(name, desc string) metric.Float64Histogram {
-		h, e := m.Float64Histogram(name, metric.WithDescription(desc), metric.WithUnit("s"))
+	histogram := func(name, desc string, boundaries ...float64) metric.Float64Histogram {
+		h, e := m.Float64Histogram(name, metric.WithDescription(desc), metric.WithUnit("s"),
+			metric.WithExplicitBucketBoundaries(boundaries...))
 		err = firstErr(err, e, name)
 		return h
 	}
@@ -43,8 +44,10 @@ func newInstruments(m metric.Meter, t trace.Tracer) (*instruments, error) {
 	i.filesSkipped = counter("emailstats.files.skipped", "Archive files that were not usable emails", "{file}")
 	i.emailsInserted = counter("emailstats.emails.inserted", "Unique emails stored", "{email}")
 	i.emailsDuplicate = counter("emailstats.emails.duplicate", "Emails skipped because an identical one was already stored", "{email}")
-	i.batchDuration = histogram("emailstats.batch.duration", "Time to write one batch to the database")
-	i.runDuration = histogram("emailstats.ingest.duration", "Duration of an ingestion run")
+	i.batchDuration = histogram("emailstats.batch.duration", "Time to write one batch to the database",
+		0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10)
+	i.runDuration = histogram("emailstats.ingest.duration", "Duration of an ingestion run",
+		0.1, 0.5, 1, 2.5, 5, 10, 15, 20, 30, 45, 60, 120, 300, 600)
 	run, e := m.Int64UpDownCounter("emailstats.ingest.running", metric.WithDescription("Ingestions currently running"), metric.WithUnit("{run}"))
 	err = firstErr(err, e, "emailstats.ingest.running")
 	i.running = run

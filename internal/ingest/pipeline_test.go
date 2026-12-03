@@ -23,7 +23,7 @@ func TestProcess_DeduplicatesAcrossFolders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, err := s.StartRun(ctx, srcID, false, time.Minute)
+	run, err := s.StartRun(ctx, srcID, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestProcess_DeduplicatesAcrossFolders(t *testing.T) {
 		mu      sync.Mutex
 		batches []ingest.BatchStats
 	)
-	err = ingest.Process(ctx, src, s, run, srcID, ingest.Options{
+	err = processFile(ctx, src, s, run, srcID, ingest.Options{
 		Workers:   3,
 		BatchSize: 2,
 		OnBatch: func(b ingest.BatchStats) {
@@ -83,7 +83,7 @@ func TestProcess_DeduplicatesAcrossFolders(t *testing.T) {
 	}
 
 	// A second pass over the same archive is a retry: it must not count anything twice.
-	if err := ingest.Process(ctx, src, s, run, srcID, ingest.Options{Workers: 2, BatchSize: 10}); err != nil {
+	if err := processFile(ctx, src, s, run, srcID, ingest.Options{Workers: 2, BatchSize: 10}); err != nil {
 		t.Fatalf("second Process() error = %v", err)
 	}
 	if n, _ := s.UniqueEmails(ctx); n != 2 {
@@ -100,7 +100,7 @@ func TestProcess_ReturnsErrRunLostWhenRunWasTakenOver(t *testing.T) {
 	db := testdb.New(t, store.Migrate)
 	s := store.New(db)
 	srcID, _ := s.EnsureSource(ctx, "file:///test")
-	run, err := s.StartRun(ctx, srcID, false, time.Minute)
+	run, err := s.StartRun(ctx, srcID, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestProcess_ReturnsErrRunLostWhenRunWasTakenOver(t *testing.T) {
 	}
 	src := writeArchive(t, testarchive.F("maildir/a/inbox/1.", testarchive.Email("1", "f", "a@enron.com", "S", "b")))
 
-	err = ingest.Process(ctx, src, s, run, srcID, ingest.Options{Workers: 2, BatchSize: 1})
+	err = processFile(ctx, src, s, run, srcID, ingest.Options{Workers: 2, BatchSize: 1})
 
 	if !errors.Is(err, store.ErrRunLost) {
 		t.Errorf("Process() error = %v, want ErrRunLost", err)
@@ -146,7 +146,7 @@ func TestProcess_Errors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			done := make(chan error, 1)
 			go func() {
-				done <- ingest.Process(tt.ctx, tt.src, tt.writer, 1, 1, ingest.Options{Workers: 2, BatchSize: 5})
+				done <- processFile(tt.ctx, tt.src, tt.writer, 1, 1, ingest.Options{Workers: 2, BatchSize: 5})
 			}()
 			select {
 			case err := <-done:
@@ -161,4 +161,18 @@ func TestProcess_Errors(t *testing.T) {
 			}
 		})
 	}
+}
+
+func writeArchive(t *testing.T, files ...testarchive.File) ingest.FileSource {
+	t.Helper()
+	return ingest.FileSource{Path: testarchive.Write(t, files...)}
+}
+
+func processFile(ctx context.Context, src ingest.Source, writer ingest.BatchWriter, runID, srcID int64, options ingest.Options) error {
+	raw, err := src.Open(ctx)
+	if err != nil {
+		return err
+	}
+	defer raw.Close() //nolint:errcheck
+	return ingest.Process(ctx, raw, writer, runID, srcID, options)
 }

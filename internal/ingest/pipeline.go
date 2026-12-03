@@ -32,6 +32,8 @@ type Options struct {
 	OnBatch func(BatchStats)
 }
 
+const maxEmailBytes = 32 << 20
+
 type job struct {
 	path string
 	raw  []byte
@@ -49,17 +51,19 @@ type parsed struct {
 // The channels are bounded, so a slow database slows the reader instead of growing memory.
 // The first error from any stage cancels the others and is returned. Re-running over
 // the same archive is safe because the writer skips emails it already stored.
-func Process(ctx context.Context, src Source, w BatchWriter, runID, sourceID int64, opt Options) error {
+func Process(ctx context.Context, raw io.ReadCloser, w BatchWriter, runID, sourceID int64, opt Options) error {
 	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
+	stopClose := context.AfterFunc(ctx, func() { _ = raw.Close() })
 
 	jobs := make(chan job, opt.Workers*2)
 	results := make(chan parsed, opt.Workers*2)
 
+	readerDone := make(chan struct{})
 	go func() {
+		defer close(readerDone)
 		defer close(jobs)
-		err := eachFile(ctx, src, func(path string, r io.Reader) error {
-			raw, err := io.ReadAll(r)
+		err := eachFile(ctx, raw, func(path string, r io.Reader) error {
+			raw, err := io.ReadAll(r) // eachFile enforces the member size limit
 			if err != nil {
 				return fmt.Errorf("read %s: %w", path, err)
 			}
@@ -93,6 +97,15 @@ func Process(ctx context.Context, src Source, w BatchWriter, runID, sourceID int
 	go func() {
 		workers.Wait()
 		close(results)
+	}()
+
+	defer func() {
+		cancel(nil)
+		<-readerDone
+		for range results {
+			// Drain until the workers and their closer have finished.
+		}
+		stopClose()
 	}()
 
 	var (

@@ -1,4 +1,4 @@
-package ingest_test
+package ingest
 
 import (
 	"context"
@@ -7,14 +7,17 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/oostman/emailstats/internal/ingest"
 	"github.com/oostman/emailstats/internal/testarchive"
 )
 
-// writeArchive builds a test archive and returns a Source for it.
-func writeArchive(t *testing.T, files ...testarchive.File) ingest.FileSource {
-	t.Helper()
-	return ingest.FileSource{Path: testarchive.Write(t, files...)}
+func countFiles(ctx context.Context, src Source) (int64, error) {
+	raw, release, err := openArchive(ctx, src)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
+	n, _, err := countAndHashArchive(ctx, raw)
+	return n, err
 }
 
 func TestCountFiles(t *testing.T) {
@@ -35,8 +38,8 @@ func TestCountFiles(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			src := writeArchive(t, tt.files...)
-			got, err := ingest.CountFiles(t.Context(), src)
+			src := FileSource{Path: testarchive.Write(t, tt.files...)}
+			got, err := countFiles(t.Context(), src)
 			if err != nil {
 				t.Fatalf("CountFiles() error = %v", err)
 			}
@@ -54,14 +57,16 @@ func TestCountFiles_Errors(t *testing.T) {
 	}
 	tests := []struct {
 		name string
-		src  ingest.Source
+		src  Source
 	}{
-		{"missing file", ingest.FileSource{Path: filepath.Join(t.TempDir(), "nope.tar.gz")}},
-		{"not a gzip stream", ingest.FileSource{Path: notGzip}},
+		{"missing file", FileSource{Path: filepath.Join(t.TempDir(), "nope.tar.gz")}},
+		{"not a gzip stream", FileSource{Path: notGzip}},
+		{"absolute member path", FileSource{Path: testarchive.Write(t, testarchive.F("/message", "email"))}},
+		{"member escapes archive root", FileSource{Path: testarchive.Write(t, testarchive.F("mail/../../message", "email"))}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := ingest.CountFiles(t.Context(), tt.src); err == nil {
+			if _, err := countFiles(t.Context(), tt.src); err == nil {
 				t.Error("CountFiles() error = nil, want an error")
 			}
 		})
@@ -69,7 +74,7 @@ func TestCountFiles_Errors(t *testing.T) {
 }
 
 func TestCountFiles_RejectsCorruptGzipTrailer(t *testing.T) {
-	src := writeArchive(t, testarchive.F("maildir/a/inbox/1.", "x"))
+	src := FileSource{Path: testarchive.Write(t, testarchive.F("maildir/a/inbox/1.", "x"))}
 	data, err := os.ReadFile(src.Path)
 	if err != nil {
 		t.Fatal(err)
@@ -79,16 +84,16 @@ func TestCountFiles_RejectsCorruptGzipTrailer(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := ingest.CountFiles(t.Context(), src); err == nil {
+	if _, err := countFiles(t.Context(), src); err == nil {
 		t.Error("CountFiles() error = nil, want a checksum error")
 	}
 }
 
 func TestCountFiles_StopsWhenContextCanceled(t *testing.T) {
-	src := writeArchive(t, testarchive.F("maildir/a/inbox/1.", "x"))
+	src := FileSource{Path: testarchive.Write(t, testarchive.F("maildir/a/inbox/1.", "x"))}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := ingest.CountFiles(ctx, src); !errors.Is(err, context.Canceled) {
+	if _, err := countFiles(ctx, src); !errors.Is(err, context.Canceled) {
 		t.Errorf("CountFiles() error = %v, want context.Canceled", err)
 	}
 }

@@ -9,12 +9,12 @@ the reference dataset used in the examples and numbers below.
 ## Input format
 
 The service reads a **`.tar.gz` archive with one raw RFC 822 email per file**, in any folder layout. The archive is streamed,
-never extracted. Other inputs (an mbox file, a Maildir directory, object storage) are not supported yet. They would plug in
-behind the `Source` interface in `internal/ingest`, because nothing after the reader depends on where the emails come from.
+never extracted. Member paths must be archive-relative and each file must be at most 32 MiB. Keep the archive unchanged
+throughout ingestion. The current reader needs a seekable input for its two passes.
 
 | Endpoint | Description |
 |---|---|
-| `POST /start` | Start the ingestion. `202` on success, `409` if one is running or already finished (`?force=true` starts over). |
+| `POST /start` | Start the ingestion. `202` on acceptance; `409` if an ingestion is running or already finished. |
 | `GET /status` | Whether ingestion finished and how many files were processed out of the total, plus the unique email count. |
 | `GET /top-senders` | The 10 senders with the most unique sent emails. |
 | `GET /healthz`, `GET /readyz` | Liveness, and readiness (database reachable). |
@@ -36,8 +36,9 @@ curl localhost:8080/status
 curl localhost:8080/top-senders
 ```
 
-`DATASET_PATH` points compose at the archive if it lives elsewhere (any `.tar.gz` of raw emails works). Both ports are bound to localhost, because the API has
-no authentication. `POSTGRES_PORT`, `HTTP_PORT` and `POSTGRES_PASSWORD` can be overridden.
+Set `DATASET_PATH` if the archive lives elsewhere. It must exist and be readable by the non-root container user. Both ports
+are bound to localhost. You can override `POSTGRES_PORT`, `HTTP_PORT`, and `POSTGRES_PASSWORD`. Changing the password setting
+does not change the password in an already-initialized PostgreSQL volume.
 
 For metrics, traces and a Grafana UI, run `make up-otel` and open <http://localhost:3000> (admin / admin).
 
@@ -52,21 +53,38 @@ For metrics, traces and a Grafana UI, run `make up-otel` and open <http://localh
 
 States are `idle`, `running`, `finished` and `failed`. `total_files` is `null` for the first few seconds, while the archive is being counted.
 
+### Reset the imported data
+
+```sh
+make reset-db
+curl -X POST http://localhost:8080/start
+```
+
+`make reset-db` needs the local Go toolchain and a reachable PostgreSQL database. It clears emails, sender counts, and run
+history. It preserves the archive, schema, and registered source locations, and refuses to reset while an active run holds
+the ingestion slot. It uses the same host database connection as `make run`; set `DATABASE_URL` if you use another database.
+`POST /start?force=true` is no longer supported.
+
+To retry a failed run without clearing partial results, call `POST /start` with the same archive. If there are already
+committed emails, the service checks the compressed archive's SHA-256 before writing another batch. Reset before switching
+archives, or if retrying a partial import written by an older version that did not record its archive fingerprint.
+
 ## What is "a message"?
 
-Archives of real mailboxes contain many copies of the same email: it is filed in several folders and sits in the mailbox of
-every sender and recipient, and `Message-ID` is typically different for every copy, so it cannot be used to dedupe. In the
-Enron dataset the 517,401 files are **copies of 254,459 unique emails**. Top senders are counted over unique emails, otherwise
+Archives of real mailboxes can contain copies of the same email in different folders and mailboxes. In the Enron export,
+`Message-ID` differs between copies. Under this service's dedupe rule, the 517,401 files represent **254,459 unique emails**.
+Top senders are counted over unique emails, otherwise
 the ranking mostly measures how much someone filed. Without deduplication `kay.mann` comes first with 16,735 files; with it,
 `jeff.dasovich` does with 5,529 emails.
 
-An email is identified by a hash of **sender + `Date` + `Subject` + cleaned body**. The body is cleaned first (CRLF to LF,
-trailing whitespace, quoted-printable decoded), because copies of one email differ in these byte-level details. Headers that
-are rewritten per mailbox (`Message-ID`, `X-Folder`, `X-To`, ...) are left out. The same `From` + `Date` + `Subject` with a
-different body is a different email, since recurring meeting invites look like that.
+An email is identified by a hash of **sender + `Date` + `Subject` + cleaned body**. Cleaning normalizes line endings,
+decodes quoted-printable, strips line-end whitespace, and trims whitespace at both ends of the body. The rule is validated
+on Enron: it ignores recipients and export-specific headers, so otherwise identical sends to different recipients can
+merge. Equivalent timestamps with differently formatted `Date` headers can remain distinct. Different cleaned bodies
+remain distinct, as with recurring meeting invites.
 
 `files_processed` is the number of archive files in committed batches, which answers "total messages processed" and gives progress against
-`total_files`. `unique_emails` is the deduplicated count. See [docs/dataset.md](docs/dataset.md) for the analysis of the
+`total_files`. `unique_emails` counts all currently stored emails, including those retained from a failed attempt. See [docs/dataset.md](docs/dataset.md) for the analysis of the
 Enron dataset behind these rules, with the numbers for each alternative.
 
 For the Enron dataset, top senders mean senders **as seen from its 150 mailboxes**. It is a sample, not a full mail log.
@@ -87,11 +105,12 @@ GET  /top-senders                                        ▼
 - **No email bodies are stored.** `emails` keeps the hash, sender, date, subject and the path of one copy inside the archive,
   about 75 MB for the whole dataset. The tarball is the raw data, and a full pass over it costs only seconds.
 - **Streaming pipeline with bounded channels.** The archive is read as a stream, never extracted. A slow database slows the
-  reader down instead of growing memory: the service uses about 20 to 40 MB for the whole run.
+  reader down. The reference run used about 20 to 40 MB; memory also depends on message size and worker count.
 - **Safe with several replicas.** A unique partial index allows one `running` run across all of them. The running process
   heartbeats into the database, and a run whose heartbeat is stale is taken over by the next `POST /start`. A worker that lost
-  its run stops writing, because every batch checks the run is still its own. Status is read from the database, so any
-  replica gives the same answer.
+  its lease stops writing, because every batch checks ownership before writing. Run progress and the unique count are
+  committed together; `/status` reads them from one row and does not change run state. Stop older app instances before
+  upgrading to the database migration that introduces persisted leases.
 - **Plain `run()` instead of a framework.** `main` only calls `run(ctx, getenv, logOut)`, which sets everything up and cleans
   up with `defer` in reverse order (the structure follows Mat Ryer's
   [How I write HTTP services in Go](https://grafana.com/blog/how-i-write-http-services-in-go-after-13-years/)). On `SIGTERM`
@@ -128,7 +147,7 @@ Pointing the endpoint at any other OTLP backend needs no code change.
 | `INGEST_WORKERS` | number of CPUs | Parser goroutines |
 | `INGEST_BATCH_SIZE` | `1000` | Files per database transaction |
 | `HEARTBEAT_INTERVAL` / `STALE_AFTER` | `5s` / `30s` | When a run counts as dead |
-| `SHUTDOWN_TIMEOUT` | `20s` | HTTP drain time |
+| `SHUTDOWN_TIMEOUT` | `20s` | Shared budget for HTTP drain and ingestion cleanup; telemetry can take up to 5s more |
 | `LOG_LEVEL` | `info` | |
 
 ## Benchmark
@@ -151,25 +170,25 @@ The top 10 matches an independent Python implementation of the same rules.
 ## Develop
 
 ```sh
-docker compose up -d postgres
+docker compose up -d --wait postgres
 make test          # race detector; database tests need the compose Postgres (TEST_DATABASE_URL)
 make lint          # golangci-lint
-EMAIL_DATASET_PATH=data/enron_mail_20150507.tar.gz go test ./internal/email -run Dataset   # parser against the real archive
+EMAIL_DATASET_PATH="$PWD/data/enron_mail_20150507.tar.gz" go test ./internal/email -run Dataset
 ```
 
-Database tests run in an isolated schema each and are skipped when `TEST_DATABASE_URL` is not set. The end-to-end tests in
-`cmd/emailstats` run the whole program through `run()` against a small generated archive.
+Database tests run in an isolated schema and are skipped when `go test` runs without `TEST_DATABASE_URL`. `make test` uses
+the local database by default and honors `TEST_DATABASE_URL` when supplied. CI uses small fixtures; the full Enron parser
+check is opt-in. End-to-end tests in `cmd/emailstats` call `run()` against a generated archive and real Postgres.
 
 ## Trade-offs and next steps
 
-- **Dedupe is exact on purpose.** Copies that differ only in trailing whitespace are merged, but near-duplicates (a quoted
-  reply, a mailing-list footer) are not. About 270 `Date` headers do not parse, which only affects the stored send time.
+- **No fuzzy dedupe.** A quoted reply or a mailing-list footer changes the cleaned body. About 270 `Date` headers do not
+  parse, which affects the stored send time; the header value is still included in the hash.
 - **A run reads the whole archive again after a failure.** It is cheap here (seconds) and the database skips what it already
   has. For very large inputs I would checkpoint progress per archive member.
 - **One gzip stream cannot be split**, so a single archive is read by one reader and parsed in parallel. More data would arrive
   as many objects, each its own task. The `Source` interface is where object storage (S3) would plug in, and a task queue
   (`FOR UPDATE SKIP LOCKED`) would let several workers share the load. The API stays stateless either way.
-- **One dataset at a time.** There is a single global ingestion, and `?force=true` wipes all stored emails. Serving several
-  datasets side by side would need a dataset id on the tables and in the routes.
+- **One dataset at a time.** Use the reset command to replace the imported data. Serving several datasets side by side
+  would need a dataset ID on the tables and in the routes.
 - **No authentication**: the service is meant to run behind a gateway, and compose binds it to localhost.
-- **`unique_emails` uses `count(*)`**, which is fine at this size and would become a maintained counter at much larger scale.

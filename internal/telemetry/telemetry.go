@@ -68,7 +68,7 @@ func Setup(ctx context.Context) (shutdown func(context.Context) error, err error
 	}
 	traceExporter, err := otlptracehttp.New(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("trace exporter: %w", err)
+		return nil, errors.Join(fmt.Errorf("trace exporter: %w", err), metricExporter.Shutdown(ctx))
 	}
 
 	meters := sdkmetric.NewMeterProvider(

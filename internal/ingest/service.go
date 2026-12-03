@@ -190,12 +190,29 @@ func (s *Service) countAndProcess(ctx context.Context, runID int64, log *slog.Lo
 	log.InfoContext(ctx, "counted files", "total_files", total)
 
 	writer := tracedWriter{inner: s.st, tracer: s.ins.tracer}
+	// OnBatch runs on this goroutine only, so the progress counter needs no lock.
+	var processed int64
 	return Process(ctx, raw, writer, runID, s.sourceID, Options{
 		Workers:   s.set.Workers,
 		BatchSize: s.set.BatchSize,
-		OnBatch:   func(b BatchStats) { s.ins.recordBatch(ctx, b) },
+		OnBatch: func(b BatchStats) {
+			s.ins.recordBatch(ctx, b)
+			processed += int64(b.Files)
+			log.InfoContext(ctx, "batch written",
+				"files", b.Files,
+				"inserted", b.Inserted,
+				"duplicates", int64(b.Files-b.Skipped)-b.Inserted,
+				"skipped", b.Skipped,
+				"duration_ms", ms(b.Duration),
+				"files_processed", processed,
+				"total_files", total,
+			)
+		},
 	})
 }
+
+// ms converts a duration to fractional milliseconds, which reads better in logs than nanoseconds.
+func ms(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
 
 // heartbeatUntilDone keeps the run alive. If the run was taken over it cancels the work.
 func (s *Service) heartbeatUntilDone(ctx context.Context, cancel context.CancelCauseFunc, runID int64, log *slog.Logger) {
@@ -243,10 +260,10 @@ func (s *Service) recordOutcome(logCtx context.Context, runID int64, runErr erro
 			log.ErrorContext(logCtx, "record finish failed", "error", err)
 			return outcomeFailed
 		}
-		log.InfoContext(logCtx, "ingestion finished", "duration", took)
+		log.InfoContext(logCtx, "ingestion finished", "duration_ms", ms(took))
 		return outcomeFinished
 	case errors.Is(runErr, store.ErrRunLost):
-		log.WarnContext(logCtx, "ingestion abandoned, run was taken over", "duration", took)
+		log.WarnContext(logCtx, "ingestion abandoned, run was taken over", "duration_ms", ms(took))
 		return outcomeLost
 	default:
 		reason, interrupted := runErr.Error(), s.ctx.Err() != nil
@@ -259,10 +276,10 @@ func (s *Service) recordOutcome(logCtx context.Context, runID int64, runErr erro
 			log.ErrorContext(logCtx, "record failure failed", "error", err)
 		}
 		if interrupted {
-			log.WarnContext(logCtx, "ingestion interrupted by shutdown", "duration", took)
+			log.WarnContext(logCtx, "ingestion interrupted by shutdown", "duration_ms", ms(took))
 			return outcomeInterrupted
 		}
-		log.ErrorContext(logCtx, "ingestion failed", "error", runErr, "duration", took)
+		log.ErrorContext(logCtx, "ingestion failed", "error", runErr, "duration_ms", ms(took))
 		return outcomeFailed
 	}
 }

@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"os"
 	"testing"
 
 	"github.com/oostman/emailstats/internal/store"
@@ -28,7 +29,37 @@ func TestMigrate_CreatesSchemaAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&applied); err != nil {
 		t.Fatal(err)
 	}
-	if applied != 1 {
-		t.Errorf("applied migrations = %d, want 1", applied)
+	if applied != 2 {
+		t.Errorf("applied migrations = %d, want 2", applied)
+	}
+}
+
+func TestMigratePreservesExistingImport(t *testing.T) {
+	ctx := t.Context()
+	db := testdb.New(t, nil)
+	initial, err := os.ReadFile("migrations/001_init.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, string(initial)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		CREATE TABLE schema_migrations (version text PRIMARY KEY);
+		INSERT INTO schema_migrations VALUES ('001_init.sql');
+		INSERT INTO sources (id, uri) VALUES (41, 'file:///archive.tar.gz');
+		INSERT INTO runs (state, source_id, total_files, files_processed)
+		VALUES ('finished', 41, 2, 2);
+		INSERT INTO emails (hash, subject, source_id, path)
+		VALUES (decode('aa', 'hex'), 'Subject', 41, 'maildir/example/1');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	run, err := store.New(db).LatestRun(ctx)
+	if err != nil || run == nil || run.State != store.StateFinished || run.UniqueEmails != 1 || run.FilesProcessed != 2 {
+		t.Fatalf("LatestRun() = %+v, %v; want finished import with one unique email and two files", run, err)
 	}
 }

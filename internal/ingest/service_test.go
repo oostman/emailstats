@@ -30,7 +30,7 @@ func newService(t *testing.T, src ingest.Source) (svc *ingest.Service, interrupt
 	if err != nil {
 		t.Fatalf("NewService() error = %v", err)
 	}
-	t.Cleanup(func() { cancel(); svc.Wait() })
+	t.Cleanup(func() { cancel(); _ = svc.Wait(context.Background()) })
 	return svc, cancel
 }
 
@@ -68,7 +68,7 @@ type gatedSource struct {
 	release chan struct{}
 }
 
-func (g gatedSource) Open(ctx context.Context) (io.ReadCloser, error) {
+func (g gatedSource) Open(ctx context.Context) (io.ReadSeekCloser, error) {
 	rc, err := g.Source.Open(ctx)
 	if err != nil {
 		return nil, err
@@ -77,7 +77,7 @@ func (g gatedSource) Open(ctx context.Context) (io.ReadCloser, error) {
 }
 
 type gatedReader struct {
-	rc      io.ReadCloser
+	rc      io.ReadSeekCloser
 	release chan struct{}
 	ctx     context.Context
 }
@@ -91,20 +91,22 @@ func (g *gatedReader) Read(p []byte) (int, error) {
 	return g.rc.Read(p)
 }
 
+func (g *gatedReader) Seek(offset int64, whence int) (int64, error) {
+	return g.rc.Seek(offset, whence)
+}
+
 func (g *gatedReader) Close() error { return g.rc.Close() }
 
 func TestService_RejectsSecondStartWhileRunning(t *testing.T) {
 	ctx := context.Background()
 	release := make(chan struct{})
 	svc, _ := newService(t, gatedSource{sampleArchive(t), release})
-	if _, err := svc.Start(ctx, false); err != nil {
+	if _, err := svc.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
 
-	for _, force := range []bool{false, true} {
-		if _, err := svc.Start(ctx, force); !errors.Is(err, store.ErrRunActive) {
-			t.Errorf("Start(force=%v) while running error = %v, want ErrRunActive", force, err)
-		}
+	if _, err := svc.Start(ctx); !errors.Is(err, store.ErrRunActive) {
+		t.Errorf("Start while running error = %v, want ErrRunActive", err)
 	}
 	running := waitForState(t, svc, store.StateRunning)
 	if running.Finished {
@@ -118,13 +120,13 @@ func TestService_RejectsSecondStartWhileRunning(t *testing.T) {
 func TestService_StopInterruptsRunningIngestion(t *testing.T) {
 	ctx := context.Background()
 	svc, interrupt := newService(t, gatedSource{sampleArchive(t), make(chan struct{})})
-	if _, err := svc.Start(ctx, false); err != nil {
+	if _, err := svc.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
 	waitForState(t, svc, store.StateRunning)
 
 	interrupt()
-	svc.Wait()
+	_ = svc.Wait(context.Background())
 
 	st, err := svc.Status(ctx)
 	if err != nil {
@@ -133,7 +135,7 @@ func TestService_StopInterruptsRunningIngestion(t *testing.T) {
 	if st.State != store.StateFailed || st.Error != ingest.ReasonShutdown {
 		t.Errorf("Status() = %+v, want failed with interrupted by shutdown", st)
 	}
-	if _, err := svc.Start(ctx, false); !errors.Is(err, ingest.ErrStopping) {
+	if _, err := svc.Start(ctx); !errors.Is(err, ingest.ErrStopping) {
 		t.Errorf("Start() after Stop error = %v, want ErrStopping", err)
 	}
 }

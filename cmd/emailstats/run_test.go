@@ -28,7 +28,7 @@ var client = &http.Client{
 
 // startApp runs the whole program against an isolated database and returns its base URL.
 // The program is stopped, and must exit cleanly, when the test ends.
-func startApp(t *testing.T, archivePath string) string {
+func startApp(t *testing.T, archivePath string) (baseURL, databaseURL string) {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -37,8 +37,10 @@ func startApp(t *testing.T, archivePath string) string {
 	addr := l.Addr().String()
 	_ = l.Close()
 
+	t.Setenv("OTEL_SDK_DISABLED", "true")
+	databaseURL = testdb.URL(t)
 	env := map[string]string{
-		"DATABASE_URL":       testdb.URL(t),
+		"DATABASE_URL":       databaseURL,
 		"EMAIL_DATASET_PATH": archivePath,
 		"HTTP_ADDR":          addr,
 		"INGEST_WORKERS":     "2",
@@ -77,7 +79,7 @@ func startApp(t *testing.T, archivePath string) string {
 		if resp, err := client.Get(base + "/readyz"); err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
-				return base
+				return base, databaseURL
 			}
 		}
 		if time.Now().After(deadline) {
@@ -146,7 +148,7 @@ func sampleArchivePath(t *testing.T) string {
 }
 
 func TestEndToEnd_Ingestion(t *testing.T) {
-	base := startApp(t, sampleArchivePath(t))
+	base, databaseURL := startApp(t, sampleArchivePath(t))
 
 	t.Run("before any ingestion", func(t *testing.T) {
 		tests := []struct {
@@ -158,7 +160,7 @@ func TestEndToEnd_Ingestion(t *testing.T) {
 			{"readiness", "GET", "/readyz", 200, `"ready"`},
 			{"status is idle", "GET", "/status", 200, `"state":"idle","finished":false`},
 			{"no top senders yet", "GET", "/top-senders", 200, `[]`},
-			{"start with invalid force", "POST", "/start?force=maybe", 400, "force must be"},
+			{"start with removed force parameter", "POST", "/start?force=maybe", 400, "make reset-db"},
 			{"start with GET", "GET", "/start", 405, ""},
 			{"unknown path", "GET", "/nope", 404, ""},
 		}
@@ -193,13 +195,22 @@ func TestEndToEnd_Ingestion(t *testing.T) {
 		}
 	})
 
-	t.Run("second start needs force", func(t *testing.T) {
-		if code, body := call(t, http.MethodPost, base+"/start"); code != http.StatusConflict || !strings.Contains(body, "force=true") {
-			t.Errorf("POST /start after finish = %d %s, want 409 mentioning force=true", code, body)
+	t.Run("second start needs a reset", func(t *testing.T) {
+		if code, body := call(t, http.MethodPost, base+"/start"); code != http.StatusConflict || !strings.Contains(body, "reset-db") {
+			t.Errorf("POST /start after finish = %d %s, want 409 mentioning reset-db", code, body)
 		}
 
-		if code, body := call(t, http.MethodPost, base+"/start?force=true"); code != http.StatusAccepted {
-			t.Fatalf("POST /start?force=true = %d %s, want 202", code, body)
+		if code, body := call(t, http.MethodPost, base+"/start?force=true"); code != http.StatusBadRequest {
+			t.Fatalf("POST /start?force=true = %d %s, want 400", code, body)
+		}
+		if err := resetDatabase(t.Context(), databaseURL, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		if st := getStatus(t, base); st.State != "idle" || st.UniqueEmails != 0 {
+			t.Fatalf("status after reset = %+v, want idle with no emails", st)
+		}
+		if code, body := call(t, http.MethodPost, base+"/start"); code != http.StatusAccepted {
+			t.Fatalf("POST /start after reset = %d %s, want 202", code, body)
 		}
 		st := waitForEnd(t, base)
 		if !st.Finished || st.UniqueEmails != 4 {
@@ -217,7 +228,7 @@ func TestEndToEnd_FailedIngestionDoesNotLeakDetails(t *testing.T) {
 	if err := os.WriteFile(bad, []byte("not gzip"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	base := startApp(t, bad)
+	base, _ := startApp(t, bad)
 	if code, body := call(t, http.MethodPost, base+"/start"); code != http.StatusAccepted {
 		t.Fatalf("POST /start = %d %s", code, body)
 	}

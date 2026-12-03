@@ -33,11 +33,11 @@ func item(name, sender string) store.Item {
 	}
 }
 
-func mustStart(t *testing.T, s *store.Store, src int64, force bool) int64 {
+func mustStart(t *testing.T, s *store.Store, src int64) int64 {
 	t.Helper()
-	id, err := s.StartRun(context.Background(), src, force, time.Minute)
+	id, err := s.StartRun(context.Background(), src, time.Minute)
 	if err != nil {
-		t.Fatalf("StartRun(force=%v) error = %v", force, err)
+		t.Fatalf("StartRun() error = %v", err)
 	}
 	return id
 }
@@ -45,7 +45,7 @@ func mustStart(t *testing.T, s *store.Store, src int64, force bool) int64 {
 func TestInsertBatch_CountsEachEmailOnce(t *testing.T) {
 	ctx := context.Background()
 	s, src := newStore(t)
-	run := mustStart(t, s, src, false)
+	run := mustStart(t, s, src)
 
 	batch := []store.Item{
 		item("a", "kay@enron.com"),
@@ -97,7 +97,7 @@ func TestInsertBatch_CountsEachEmailOnce(t *testing.T) {
 func TestInsertBatch_ConcurrentBatchesWithOverlappingHashes(t *testing.T) {
 	ctx := context.Background()
 	s, src := newStore(t)
-	run := mustStart(t, s, src, false)
+	run := mustStart(t, s, src)
 
 	const size = 300
 	forward := make([]store.Item, size)
@@ -114,7 +114,10 @@ func TestInsertBatch_ConcurrentBatchesWithOverlappingHashes(t *testing.T) {
 			if err := s.FinishRun(ctx, run); err != nil {
 				t.Fatal(err)
 			}
-			run = mustStart(t, s, src, true)
+			if err := s.Reset(ctx); err != nil {
+				t.Fatal(err)
+			}
+			run = mustStart(t, s, src)
 		}
 		errs := make(chan error, 2)
 		for _, batch := range [][]store.Item{forward, backward} {
@@ -145,7 +148,7 @@ func TestInsertBatch_ConcurrentBatchesWithOverlappingHashes(t *testing.T) {
 func TestInsertBatch_RecordsSkippedFilesWithoutItems(t *testing.T) {
 	ctx := context.Background()
 	s, src := newStore(t)
-	run := mustStart(t, s, src, false)
+	run := mustStart(t, s, src)
 
 	if _, err := s.InsertBatch(ctx, run, src, nil, 3, 3); err != nil {
 		t.Fatalf("InsertBatch() error = %v", err)
@@ -159,7 +162,7 @@ func TestInsertBatch_RecordsSkippedFilesWithoutItems(t *testing.T) {
 func TestInsertBatch_LostRunWritesNothing(t *testing.T) {
 	ctx := context.Background()
 	s, src := newStore(t)
-	run := mustStart(t, s, src, false)
+	run := mustStart(t, s, src)
 	if err := s.FailRun(ctx, run, "taken over"); err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +185,6 @@ func TestStartRun(t *testing.T) {
 	tests := []struct {
 		name      string
 		prepare   func(t *testing.T, s *store.Store, src int64)
-		force     bool
 		wantErr   error
 		wantEmail int64 // emails left after StartRun
 	}{
@@ -194,24 +196,12 @@ func TestStartRun(t *testing.T) {
 		{
 			name: "rejected while another run is running",
 			prepare: func(t *testing.T, s *store.Store, src int64) {
-				mustStart(t, s, src, false)
+				mustStart(t, s, src)
 			},
 			wantErr: store.ErrRunActive,
 		},
 		{
-			name: "rejected force while running keeps emails",
-			prepare: func(t *testing.T, s *store.Store, src int64) {
-				run := mustStart(t, s, src, false)
-				if _, err := s.InsertBatch(ctx, run, src, []store.Item{item("a", "kay@enron.com")}, 1, 0); err != nil {
-					t.Fatal(err)
-				}
-			},
-			force:     true,
-			wantErr:   store.ErrRunActive,
-			wantEmail: 1,
-		},
-		{
-			name: "rejected after finished without force",
+			name: "rejected after finished",
 			prepare: func(t *testing.T, s *store.Store, src int64) {
 				finishWithEmail(t, s, src)
 			},
@@ -219,17 +209,9 @@ func TestStartRun(t *testing.T) {
 			wantEmail: 1,
 		},
 		{
-			name: "force after finished discards emails",
-			prepare: func(t *testing.T, s *store.Store, src int64) {
-				finishWithEmail(t, s, src)
-			},
-			force:     true,
-			wantEmail: 0,
-		},
-		{
 			name: "resumes after failure keeping emails",
 			prepare: func(t *testing.T, s *store.Store, src int64) {
-				run := mustStart(t, s, src, false)
+				run := mustStart(t, s, src)
 				if _, err := s.InsertBatch(ctx, run, src, []store.Item{item("a", "kay@enron.com")}, 1, 0); err != nil {
 					t.Fatal(err)
 				}
@@ -245,7 +227,7 @@ func TestStartRun(t *testing.T) {
 			s, src := newStore(t)
 			tt.prepare(t, s, src)
 
-			_, err := s.StartRun(ctx, src, tt.force, time.Minute)
+			_, err := s.StartRun(ctx, src, time.Minute)
 
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("StartRun() error = %v, want %v", err, tt.wantErr)
@@ -260,7 +242,7 @@ func TestStartRun(t *testing.T) {
 func finishWithEmail(t *testing.T, s *store.Store, src int64) {
 	t.Helper()
 	ctx := context.Background()
-	run := mustStart(t, s, src, false)
+	run := mustStart(t, s, src)
 	if _, err := s.InsertBatch(ctx, run, src, []store.Item{item("a", "kay@enron.com")}, 1, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -271,16 +253,113 @@ func finishWithEmail(t *testing.T, s *store.Store, src int64) {
 
 func TestStartRun_TakesOverStaleRun(t *testing.T) {
 	ctx := context.Background()
-	s, src := newStore(t)
-	stale := mustStart(t, s, src, false)
-
-	time.Sleep(1200 * time.Millisecond)
-	if _, err := s.StartRun(ctx, src, false, time.Second); err != nil {
+	db := testdb.New(t, store.Migrate)
+	s := store.New(db)
+	src, err := s.EnsureSource(ctx, "file:///archive.tar.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := mustStart(t, s, src)
+	if _, err := db.ExecContext(ctx, `UPDATE runs SET lease_until = clock_timestamp() - interval '1 second' WHERE id = $1`, stale); err != nil {
+		t.Fatal(err)
+	}
+	status, err := s.LatestRun(ctx)
+	if err != nil || status == nil || status.State != store.StateFailed || status.Error != store.ReasonHeartbeatLost {
+		t.Fatalf("LatestRun() = %+v, %v; want expired run reported as failed", status, err)
+	}
+	var persistedState string
+	if err := db.QueryRowContext(ctx, `SELECT state FROM runs WHERE id = $1`, stale).Scan(&persistedState); err != nil || persistedState != store.StateRunning {
+		t.Fatalf("persisted state = %q, %v; reading status must not mutate it", persistedState, err)
+	}
+	if _, err := s.StartRun(ctx, src, time.Minute); err != nil {
 		t.Fatalf("StartRun() error = %v, want it to take over the stale run", err)
 	}
 
-	if err := s.Heartbeat(ctx, stale); !errors.Is(err, store.ErrRunLost) {
+	if err := s.Heartbeat(ctx, stale, time.Minute); !errors.Is(err, store.ErrRunLost) {
 		t.Errorf("Heartbeat() on taken-over run error = %v, want ErrRunLost", err)
+	}
+}
+
+func TestResetRefusesAnActiveRun(t *testing.T) {
+	ctx := t.Context()
+	s, src := newStore(t)
+	run := mustStart(t, s, src)
+	if _, err := s.InsertBatch(ctx, run, src, []store.Item{item("a", "a@example.com")}, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Reset(ctx); !errors.Is(err, store.ErrRunActive) {
+		t.Fatalf("Reset() = %v, want ErrRunActive", err)
+	}
+	status, err := s.LatestRun(ctx)
+	if err != nil || status == nil || status.ID != run || status.UniqueEmails != 1 || status.FilesProcessed != 1 {
+		t.Fatalf("LatestRun() = %+v, %v; want original run with one email", status, err)
+	}
+}
+
+func TestConcurrentStartsClaimOneRun(t *testing.T) {
+	s, src := newStore(t)
+	start := make(chan struct{})
+	results := make(chan error, 4)
+	for range cap(results) {
+		go func() {
+			<-start
+			_, err := s.StartRun(t.Context(), src, time.Minute)
+			results <- err
+		}()
+	}
+	close(start)
+	var admitted int
+	for range cap(results) {
+		if err := <-results; err == nil {
+			admitted++
+		} else if !errors.Is(err, store.ErrRunActive) {
+			t.Errorf("StartRun() = %v, want ErrRunActive for competing start", err)
+		}
+	}
+	if admitted != 1 {
+		t.Errorf("admitted %d runs, want 1", admitted)
+	}
+}
+
+func TestRetryRequiresSameArchiveWhenEmailsExist(t *testing.T) {
+	ctx := t.Context()
+	s, src := newStore(t)
+	original := sha256.Sum256([]byte("original archive"))
+	changed := sha256.Sum256([]byte("replacement archive"))
+	first := mustStart(t, s, src)
+	if err := s.SetArchive(ctx, first, 2, original); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertBatch(ctx, first, src, []store.Item{item("a", "a@example.com")}, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FailRun(ctx, first, "interrupted"); err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.EnsureSource(ctx, "file:///replacement.tar.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.StartRun(ctx, other, time.Minute); !errors.Is(err, store.ErrArchiveChanged) {
+		t.Fatalf("StartRun(other source) = %v, want ErrArchiveChanged", err)
+	}
+	retry := mustStart(t, s, src)
+	if err := s.SetArchive(ctx, retry, 2, changed); !errors.Is(err, store.ErrArchiveChanged) {
+		t.Fatalf("SetArchive(changed) = %v, want ErrArchiveChanged", err)
+	}
+	if err := s.FailRun(ctx, retry, store.ErrArchiveChanged.Error()); err != nil {
+		t.Fatal(err)
+	}
+	retry = mustStart(t, s, src)
+	if err := s.SetArchive(ctx, retry, 2, original); err != nil {
+		t.Fatalf("SetArchive(original) = %v", err)
+	}
+	if _, err := s.InsertBatch(ctx, retry, src, []store.Item{item("a", "a@example.com"), item("b", "b@example.com")}, 2, 0); err != nil {
+		t.Fatal(err)
+	}
+	status, err := s.LatestRun(ctx)
+	if err != nil || status == nil || status.UniqueEmails != 2 || status.FilesProcessed != 2 {
+		t.Fatalf("LatestRun() = %+v, %v; want two processed and two unique", status, err)
 	}
 }
 
@@ -291,11 +370,11 @@ func TestRunProgress(t *testing.T) {
 	if r, err := s.LatestRun(ctx); err != nil || r != nil {
 		t.Fatalf("LatestRun() = %v, %v, want nil, nil before any run", r, err)
 	}
-	run := mustStart(t, s, src, false)
-	if err := s.SetTotalFiles(ctx, run, 10); err != nil {
+	run := mustStart(t, s, src)
+	if err := s.SetArchive(ctx, run, 10, sha256.Sum256([]byte("archive"))); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Heartbeat(ctx, run); err != nil {
+	if err := s.Heartbeat(ctx, run, time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.FinishRun(ctx, run); err != nil {
@@ -317,7 +396,7 @@ func TestRunProgress(t *testing.T) {
 func TestTopSenders_OrderAndLimit(t *testing.T) {
 	ctx := context.Background()
 	s, src := newStore(t)
-	run := mustStart(t, s, src, false)
+	run := mustStart(t, s, src)
 
 	var items []store.Item
 	add := func(sender string, n int) {

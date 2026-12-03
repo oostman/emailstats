@@ -7,15 +7,16 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" database/sql driver
 )
 
 var (
 	// ErrRunActive means an ingestion is already running.
 	ErrRunActive = errors.New("store: an ingestion is already running")
-	// ErrAlreadyFinished means the latest ingestion finished and force was not requested.
+	// ErrAlreadyFinished means the latest ingestion finished.
 	ErrAlreadyFinished = errors.New("store: ingestion already finished")
+	// ErrArchiveChanged means a retry would mix data from different archives.
+	ErrArchiveChanged = errors.New("store: archive changed; reset the database before importing it")
 	// ErrRunLost means the run is no longer in the running state, for example its heartbeat expired and it was taken over.
 	ErrRunLost = errors.New("store: run is no longer running")
 )
@@ -46,6 +47,9 @@ func Open(ctx context.Context, url string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
+	db.SetMaxOpenConns(10)
+	db.SetMaxIdleConns(5)
+	db.SetConnMaxIdleTime(5 * time.Minute)
 	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
 	for {
@@ -81,6 +85,7 @@ type Run struct {
 	TotalFiles     *int64
 	FilesProcessed int64
 	Skipped        int64
+	UniqueEmails   int64
 	Error          string
 }
 
@@ -94,85 +99,119 @@ func (s *Store) EnsureSource(ctx context.Context, uri string) (int64, error) {
 	return id, err
 }
 
-// ExpireStaleRuns marks running ingestions whose heartbeat is older than staleAfter as failed.
-// Staleness is judged by the database clock, so replicas with skewed clocks agree.
-func (s *Store) ExpireStaleRuns(ctx context.Context, staleAfter time.Duration) error {
-	return expireStale(ctx, s.db, staleAfter)
-}
+// Start and reset take the same transaction lock before touching the run or data tables.
+const runGuard = 727275
 
-type execer interface {
-	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-}
-
-func expireStale(ctx context.Context, db execer, staleAfter time.Duration) error {
-	_, err := db.ExecContext(ctx,
-		`UPDATE runs SET state = 'failed', finished_at = now(), error = $2
-		 WHERE state = 'running' AND heartbeat_at < now() - make_interval(secs => $1)`,
-		staleAfter.Seconds(), ReasonHeartbeatLost)
+func lockRunChanges(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, runGuard); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx,
+		`UPDATE runs SET state = 'failed', finished_at = clock_timestamp(), error = $1
+		 WHERE state = 'running' AND lease_until <= clock_timestamp()`, ReasonHeartbeatLost)
 	return err
 }
 
-// StartRun creates a running run. It fails with ErrRunActive if one is running, and with
-// ErrAlreadyFinished if the latest run finished and force is false. Force discards stored emails first.
-func (s *Store) StartRun(ctx context.Context, sourceID int64, force bool, staleAfter time.Duration) (int64, error) {
+// StartRun claims the single ingestion slot and carries forward unique emails from a failed attempt.
+func (s *Store) StartRun(ctx context.Context, sourceID int64, staleAfter time.Duration) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback() //nolint:errcheck
-
-	// Take the table locks before touching run rows. A running batch locks emails and
-	// sender_counts first and the run row last, so locking in the opposite order could deadlock.
-	// If the start is rejected below, the rollback restores the truncated data.
-	if force {
-		if _, err := tx.ExecContext(ctx, `TRUNCATE emails, sender_counts`); err != nil {
-			return 0, err
-		}
-	}
-
-	if err := expireStale(ctx, tx, staleAfter); err != nil {
+	if err := lockRunChanges(ctx, tx); err != nil {
 		return 0, err
 	}
 
 	var latest string
-	switch err := tx.QueryRowContext(ctx, `SELECT state FROM runs ORDER BY id DESC LIMIT 1`).Scan(&latest); {
+	var priorSource, unique int64
+	var archiveHash []byte
+	switch err := tx.QueryRowContext(ctx,
+		`SELECT state, source_id, unique_emails, archive_hash FROM runs ORDER BY id DESC LIMIT 1`).Scan(&latest, &priorSource, &unique, &archiveHash); {
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:
 		return 0, err
 	case latest == StateRunning:
 		return 0, ErrRunActive
-	case latest == StateFinished && !force:
+	case latest == StateFinished:
 		return 0, ErrAlreadyFinished
+	case unique > 0 && priorSource != sourceID:
+		return 0, ErrArchiveChanged
 	}
 
 	var id int64
-	err = tx.QueryRowContext(ctx, `INSERT INTO runs (state, source_id) VALUES ('running', $1) RETURNING id`, sourceID).Scan(&id)
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
-		return 0, ErrRunActive
-	}
+	err = tx.QueryRowContext(ctx, `INSERT INTO runs (state, source_id, unique_emails, lease_until, archive_hash)
+		 VALUES ('running', $1, $2, clock_timestamp() + make_interval(secs => $3), $4) RETURNING id`,
+		sourceID, unique, staleAfter.Seconds(), archiveHash).Scan(&id)
 	if err != nil {
 		return 0, err
 	}
 	return id, tx.Commit()
 }
 
-// Heartbeat proves the run is alive. It returns ErrRunLost if the run is no longer running.
-func (s *Store) Heartbeat(ctx context.Context, runID int64) error {
-	return requireRunning(s.db.ExecContext(ctx,
-		`UPDATE runs SET heartbeat_at = now() WHERE id = $1 AND state = 'running'`, runID))
+// Reset deletes imported data and run history. Source IDs remain valid for running API instances.
+func (s *Store) Reset(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := lockRunChanges(ctx, tx); err != nil {
+		return err
+	}
+	var active bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM runs WHERE state = 'running')`).Scan(&active); err != nil {
+		return err
+	}
+	if active {
+		return ErrRunActive
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM runs`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `TRUNCATE emails, sender_counts`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-// SetTotalFiles records how many files the run will process.
-func (s *Store) SetTotalFiles(ctx context.Context, runID, total int64) error {
+// Heartbeat renews the lease of an ingestion that still owns its slot.
+func (s *Store) Heartbeat(ctx context.Context, runID int64, staleAfter time.Duration) error {
 	return requireRunning(s.db.ExecContext(ctx,
-		`UPDATE runs SET total_files = $2, heartbeat_at = now() WHERE id = $1 AND state = 'running'`, runID, total))
+		`UPDATE runs SET lease_until = clock_timestamp() + make_interval(secs => $2)
+		 WHERE id = $1 AND state = 'running' AND lease_until > clock_timestamp()`, runID, staleAfter.Seconds()))
+}
+
+// SetArchive records the pre-pass result. If committed emails exist, require a known,
+// matching fingerprint before the retry can write any batches.
+func (s *Store) SetArchive(ctx context.Context, runID, total int64, hash [32]byte) error {
+	var result string
+	err := s.db.QueryRowContext(ctx, `WITH saved AS (
+		UPDATE runs SET total_files = $2, archive_hash = $3
+		WHERE id = $1 AND state = 'running' AND lease_until > clock_timestamp()
+		  AND (unique_emails = 0 OR archive_hash = $3)
+		RETURNING 1
+	)
+	SELECT CASE WHEN EXISTS (SELECT 1 FROM saved) THEN 'saved'
+	            WHEN EXISTS (SELECT 1 FROM runs WHERE id = $1 AND state = 'running' AND lease_until > clock_timestamp())
+	            THEN 'changed' ELSE 'lost' END`, runID, total, hash[:]).Scan(&result)
+	if err != nil {
+		return err
+	}
+	switch result {
+	case "saved":
+		return nil
+	case "changed":
+		return ErrArchiveChanged
+	default:
+		return ErrRunLost
+	}
 }
 
 // FinishRun marks the run finished.
 func (s *Store) FinishRun(ctx context.Context, runID int64) error {
 	return requireRunning(s.db.ExecContext(ctx,
-		`UPDATE runs SET state = 'finished', finished_at = now() WHERE id = $1 AND state = 'running'`, runID))
+		`UPDATE runs SET state = 'finished', finished_at = now() WHERE id = $1 AND state = 'running' AND lease_until > clock_timestamp()`, runID))
 }
 
 // FailRun marks the run failed with a reason. It does nothing if the run already ended.
@@ -201,9 +240,13 @@ func (s *Store) LatestRun(ctx context.Context) (*Run, error) {
 		msg sql.NullString
 	)
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, state, started_at, finished_at, total_files, files_processed, skipped, error
-		 FROM runs ORDER BY id DESC LIMIT 1`).
-		Scan(&r.ID, &r.State, &r.StartedAt, &r.FinishedAt, &r.TotalFiles, &r.FilesProcessed, &r.Skipped, &msg)
+		`SELECT id, CASE WHEN expired THEN 'failed' ELSE state END, started_at,
+		        CASE WHEN expired THEN lease_until ELSE finished_at END,
+		        total_files, files_processed, skipped, unique_emails,
+		        CASE WHEN expired THEN $1 ELSE error END
+		 FROM (SELECT *, state = 'running' AND lease_until <= statement_timestamp() AS expired
+		       FROM runs ORDER BY id DESC LIMIT 1) AS latest`, ReasonHeartbeatLost).
+		Scan(&r.ID, &r.State, &r.StartedAt, &r.FinishedAt, &r.TotalFiles, &r.FilesProcessed, &r.Skipped, &r.UniqueEmails, &msg)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -287,6 +330,18 @@ func (s *Store) InsertBatch(ctx context.Context, runID, sourceID int64, items []
 	}
 	defer tx.Rollback() //nolint:errcheck
 
+	// Lock the run before writing emails, in the same order as Reset. A worker
+	// whose lease was lost cannot write into a reset or replacement run.
+	var owner int64
+	err = tx.QueryRowContext(ctx, `SELECT source_id FROM runs
+		WHERE id = $1 AND state = 'running' AND lease_until > clock_timestamp() FOR UPDATE`, runID).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && owner != sourceID) {
+		return 0, ErrRunLost
+	}
+	if err != nil {
+		return 0, err
+	}
+
 	var inserted int64
 	if len(items) > 0 {
 		hashes := make([][]byte, len(items))
@@ -309,8 +364,8 @@ func (s *Store) InsertBatch(ctx context.Context, runID, sourceID int64, items []
 	}
 
 	if err := requireRunning(tx.ExecContext(ctx,
-		`UPDATE runs SET files_processed = files_processed + $2, skipped = skipped + $3, heartbeat_at = now()
-		 WHERE id = $1 AND state = 'running'`, runID, files, skipped)); err != nil {
+		`UPDATE runs SET files_processed = files_processed + $2, skipped = skipped + $3, unique_emails = unique_emails + $4
+		 WHERE id = $1 AND state = 'running'`, runID, files, skipped, inserted)); err != nil {
 		return 0, err
 	}
 	return inserted, tx.Commit()

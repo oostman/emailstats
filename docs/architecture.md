@@ -15,7 +15,6 @@ The HTTP API is stateless and reads directly from Postgres. `POST /start` acquir
 ## Input contract
 
 - **Format**: a `.tar.gz` archive containing one raw RFC 822 email per regular file, in any directory layout.
-- **Streaming**: the archive is read as a stream and never extracted to disk.
 - **Safety bounds**: member paths must be archive-relative, and individual files are capped at 32 MiB.
 - **Two passes**: the current `FileSource` reader requires a seekable file. Pass 1 counts regular files (so `GET /status` can report `total_files`) and hashes the compressed archive; pass 2 streams and ingests the emails. Keep the archive unchanged for the duration of a run.
 - **Resume guard**: if committed emails already exist when retrying a failed run, the service verifies the archive's SHA-256 fingerprint before writing another batch. Switching archives requires `reset-db` first.
@@ -23,12 +22,8 @@ The HTTP API is stateless and reads directly from Postgres. `POST /start` acquir
 ## Ingestion pipeline
 
 1. **Archive reader** streams tar entries from the gzip reader into a bounded channel.
-2. **Parse workers** (`INGEST_WORKERS`, default `runtime.NumCPU()`) read raw bytes, parse headers, normalize the body, and compute the identity hash:
-   - Normalize CRLF to LF before splitting headers from body.
-   - Decode quoted-printable transfer encoding.
-   - Strip trailing whitespace per line and trim leading/trailing whitespace on the body.
-   - Hash **normalized sender + `Date` + `Subject` + cleaned body** (details and Enron measurements in [dataset.md](dataset.md)).
-3. **Batch writer** groups results into transactions of `INGEST_BATCH_SIZE` files (default `1000`). Because channels are bounded, a slow database naturally applies backpressure to the reader, keeping memory usage low (21–38 MB on the Enron archive).
+2. **Parse workers** (`INGEST_WORKERS`, default `runtime.NumCPU()`) parse, clean, and hash each email (rules in [dataset.md](dataset.md)).
+3. **Batch writer** groups results into transactions of `INGEST_BATCH_SIZE` files (default `1000`). Because channels are bounded, a slow database applies backpressure to the reader and memory stays bounded.
 
 Inside each batch transaction, the writer:
 1. Verifies the run still holds its lease.
@@ -45,7 +40,7 @@ Migrations live in `internal/store/migrations/` and run on startup.
 | Table | Role |
 |---|---|
 | `sources` | Registered dataset URIs (`id`, `uri`). |
-| `emails` | One row per unique email: `hash` (PK), `sender`, `sent_at`, `subject`, `source_id`, `path`. No bodies stored (~75 MB for Enron). |
+| `emails` | One row per unique email: `hash` (PK), `sender`, `sent_at`, `subject`, `source_id`, `path`. No bodies stored. |
 | `sender_counts` | Materialized unique email counts per sender, indexed by `(emails DESC, sender)` for fast `GET /top-senders`. |
 | `runs` | Ingestion attempts: `state` (`running`, `finished`, `failed`), `lease_until`, `archive_hash`, `total_files`, `files_processed`, `unique_emails`, `skipped`, `error`. |
 
@@ -59,7 +54,7 @@ Concurrency and run admission are enforced in Postgres (`StartRun`):
 
 ## Lifecycle & graceful shutdown
 
-`main` delegates to `run(ctx, getenv, logOut)` in `cmd/emailstats/run.go`. Setup resources are cleaned up with `defer` in reverse order. Because `run` receives its environment and log sink as arguments, end-to-end tests start the full service in-process and exercise it over real HTTP and Postgres.
+`main` delegates to `run(ctx, getenv, logOut)` in `cmd/emailstats/run.go`, which cleans up resources with `defer` in reverse order of setup.
 
 On `SIGINT` or `SIGTERM`:
 1. The context cancels, interrupting any active ingestion.

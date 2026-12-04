@@ -12,7 +12,7 @@ Counting raw files would mostly measure how aggressively someone filed mail rath
 - **Without deduplication**: `kay.mann` ranks first with 16,735 files.
 - **With deduplication**: `jeff.dasovich` ranks first with 5,529 unique emails (254,459 unique emails across 517,401 files).
 
-To resolve this cleanly, we measured the dataset first (see [dataset.md](dataset.md)) and defined email identity as a hash of **normalized sender + `Date` + `Subject` + cleaned body** (CRLF→LF, quoted-printable decoded, trailing whitespace stripped).
+To resolve this, we measured the dataset first and defined email identity as a hash of **normalized sender + `Date` + `Subject` + cleaned body** (see [dataset.md](dataset.md) for the cleaning rules and the numbers behind them).
 
 This also clarified the status fields:
 - `files_processed` / `total_files` tracks archive progress ("how far along is the run?").
@@ -27,28 +27,28 @@ This also clarified the status fields:
 
 ### Do not store email bodies
 - **Decision**: Store only metadata (`hash`, `sender`, `sent_at`, `subject`, `source_id`, `path`) in `emails`.
-- **Why**: None of the API endpoints return email bodies, and keeping bodies out shrinks the database to ~75 MB for the entire Enron dataset. The `.tar.gz` archive remains the raw source of truth, and a full re-read only takes seconds.
+- **Why**: No endpoint returns bodies, so storing them only makes the database bigger. The `.tar.gz` archive remains the raw source of truth, and a full re-read takes seconds.
 
 ### Stream the `.tar.gz`, never extract
 - **Decision**: Read entries directly from the gzip/tar stream into bounded Go channels.
-- **Why**: Extracting 517k tiny files to disk is slow, wastes container storage, and complicates cleanup. Streaming with bounded channels gives automatic backpressure from Postgres and keeps memory around 21–38 MB.
+- **Why**: Extracting 517k tiny files to disk is slow, wastes container storage, and complicates cleanup. Bounded channels give backpressure from Postgres and keep memory low and predictable.
 
-### Database-backed leases instead of in-memory locks
-- **Decision**: Coordinate active runs with a unique partial index (`runs_one_running`), a `lease_until` timestamp refreshed by heartbeats, and lease checks inside every batch transaction.
-- **Why**: A cloud-native service should stay safe when scaled to multiple replicas or restarted mid-run. An in-memory mutex breaks with >1 replica; database leases handle multi-replica contention and crash recovery with zero extra infrastructure.
+### Run coordination with database leases
+- **Decision**: Coordinate active runs with a unique partial index, a heartbeat-renewed lease, and a lease check in every batch transaction (details in [architecture.md](architecture.md#storage--multi-replica-safety)).
+- **Why**: Coordination lives in the same database, so multiple replicas and crash recovery need no Redis, etcd, or other extra infrastructure.
 
 ### Plain `run()` and standard library first
 - **Decision**: Follow Mat Ryer's `run(ctx, getenv, logOut)` pattern with `net/http` and `log/slog`. Only `pgx` and OpenTelemetry are external dependencies.
 - **Why**: Keeps the codebase small, readable, and easy to reason about. Passing environment and I/O into `run()` lets tests boot the entire application and verify real HTTP + Postgres behavior without mocking frameworks.
 
 ### Ingest once, then refuse (`409`) until explicit `reset-db`
-- **Decision**: Once an ingestion reaches `finished`, `POST /start` refuses further runs with `409 Conflict` (only `idle` or `failed` states can start). Re-ingesting or switching archives requires running the `emailstats reset-db` CLI command rather than a destructive `POST /start?force=true` HTTP flag, and retrying a `failed` run verifies the archive's SHA-256 first.
-- **Why**: Treating a completed dataset as immutable prevents redundant ~25s re-reads from accidental or retried `POST /start` calls, avoids silently mixing two archives, and keeps destructive resets out of the unauthenticated HTTP surface. Normal `POST /start` calls stay safe by default.
+- **Decision**: A finished dataset is final. `POST /start` returns `409` until an explicit `reset-db` (a CLI command, not a `POST /start?force=true` flag).
+- **Why**: Accidental or retried `POST /start` calls cannot trigger redundant re-reads or silently mix two archives, and destructive resets stay off the unauthenticated HTTP API.
 
 ## 3. Trade-offs & next steps
 
 - **No fuzzy deduplication**: Quoted replies or mailing-list footers change the cleaned body and stay distinct. Identical sends to different recipients can merge because recipients are excluded from the hash, and ~270 unparseable `Date` headers leave `sent_at` null (though the raw header is still hashed).
-- **Full archive re-read on retry**: Re-reading after a failure is cheap at this size (~25s) and Postgres skips existing hashes. For much larger datasets, we would checkpoint progress per archive member.
+- **Full archive re-read on retry**: Re-reading after a failure is cheap at this size and Postgres skips existing hashes. For much larger datasets, we would checkpoint progress per archive member.
 - **Single gzip stream bottleneck**: One `.tar.gz` cannot be split across readers, so a single reader feeds parallel parsers. At larger scale, inputs would arrive as separate objects (e.g., S3 via the `Source` interface) distributed across workers with a `FOR UPDATE SKIP LOCKED` queue while keeping the API stateless.
 - **One dataset at a time**: Serving multiple datasets concurrently would require a `dataset_id` column on the tables and scoping the routes.
 - **No built-in authentication**: The service assumes it runs behind an API gateway; `docker-compose.yml` binds ports to `127.0.0.1` only.

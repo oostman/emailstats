@@ -5,7 +5,6 @@
 ## How it is wired
 
 - `internal/telemetry/telemetry.go` checks `OTEL_SDK_DISABLED` and `OTEL_EXPORTER_OTLP_*ENDPOINT`. When enabled, it installs global meter, tracer, and logger providers exporting over OTLP/HTTP, with `service.name` defaulting to `emailstats` (overridable via `OTEL_SERVICE_NAME`).
-- On shutdown, `run()` flushes all three providers last, with a 5-second timeout (`flushTimeout`).
 - Pointing `OTEL_EXPORTER_OTLP_ENDPOINT` at any OTLP-compatible backend requires no code changes.
 
 ## Metrics
@@ -22,12 +21,12 @@ Ingestion instruments live in `internal/ingest/instrument.go`:
 | `emailstats.batch.duration` | Histogram | `s` | Time to write one batch transaction |
 | `emailstats.ingest.duration` | Histogram | `s` | Total run duration (tagged with `outcome`: `finished`, `failed`, `interrupted`, `lost`) |
 
-HTTP request metrics are recorded automatically by `otelhttp` in `cmd/emailstats/server.go`, excluding `/healthz` and `/readyz` so liveness/readiness probes do not drown out real traffic.
+HTTP metrics and spans come from `otelhttp` in `cmd/emailstats/server.go`. `/healthz` and `/readyz` are excluded from both so probes do not drown out real traffic.
 
 ## Traces
 
 - **Ingestion**: each run opens a root `ingest.run` span (`run_id`, `outcome`), with one child `ingest.batch` span per database transaction (`files`, `skipped`, `inserted`). Errors are recorded on the span with status `Error`.
-- **HTTP**: `otelhttp` creates one span per request (excluding `/healthz` and `/readyz`). Span names use the registered route pattern (e.g. `GET /status`, or `unmatched route`), never raw user-supplied paths, to avoid unbounded cardinality.
+- **HTTP**: one span per request. Span names use the registered route pattern (e.g. `GET /status`, or `unmatched route`), never raw user-supplied paths, to avoid unbounded cardinality.
 
 ## Logs & trace correlation
 

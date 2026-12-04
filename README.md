@@ -30,6 +30,8 @@ curl localhost:8080/top-senders
 [{"sender":"jeff.dasovich@enron.com","emails":5529},{"sender":"kay.mann@enron.com","emails":4887}, ...]
 ```
 
+`total_files` is `null` for the first few seconds while the archive is being counted.
+
 `make up` runs the app, PostgreSQL, and a local OpenTelemetry + Grafana stack. Open Grafana at <http://localhost:3000> to see the preloaded `emailstats` dashboard. Stop everything with `docker compose down`.
 
 Override `DATASET_PATH` if the archive lives elsewhere (it must be readable by the non-root container user). Ports are bound to `127.0.0.1` and can be overridden with `HTTP_PORT`, `POSTGRES_PORT`, `GRAFANA_PORT`, and `POSTGRES_PASSWORD`.
@@ -39,7 +41,7 @@ Override `DATASET_PATH` if the archive lives elsewhere (it must be readable by t
 | Endpoint | Description |
 |---|---|
 | `POST /start` | Start ingestion. Returns `202` on acceptance; `409` if already running or finished. |
-| `GET /status` | Current state (`idle`, `running`, `finished`, `failed`), progress (`files_processed` / `total_files`), `unique_emails`, and `skipped`. `total_files` is `null` during the initial count pass. |
+| `GET /status` | Current state (`idle`, `running`, `finished`, `failed`), progress (`files_processed` / `total_files`), `unique_emails`, and `skipped`. |
 | `GET /top-senders` | Top 10 senders by unique sent emails. |
 | `GET /healthz`, `GET /readyz` | Liveness and readiness (database reachable). |
 

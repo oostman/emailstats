@@ -1,7 +1,9 @@
 package ingest_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -19,6 +21,11 @@ var quietLog = slog.New(slog.NewTextHandler(io.Discard, nil))
 // newService returns a service and a function that interrupts it, like a shutdown signal does.
 func newService(t *testing.T, src ingest.Source) (svc *ingest.Service, interrupt func()) {
 	t.Helper()
+	return newServiceLogging(t, src, quietLog)
+}
+
+func newServiceLogging(t *testing.T, src ingest.Source, log *slog.Logger) (svc *ingest.Service, interrupt func()) {
+	t.Helper()
 	db := testdb.New(t, store.Migrate)
 	ctx, cancel := context.WithCancel(context.Background())
 	svc, err := ingest.NewService(ctx, store.New(db), src, ingest.Settings{
@@ -26,7 +33,7 @@ func newService(t *testing.T, src ingest.Source) (svc *ingest.Service, interrupt
 		BatchSize:         2,
 		HeartbeatInterval: 50 * time.Millisecond,
 		StaleAfter:        5 * time.Second,
-	}, quietLog)
+	}, log)
 	if err != nil {
 		t.Fatalf("NewService() error = %v", err)
 	}
@@ -137,5 +144,61 @@ func TestService_StopInterruptsRunningIngestion(t *testing.T) {
 	}
 	if _, err := svc.Start(ctx); !errors.Is(err, ingest.ErrStopping) {
 		t.Errorf("Start() after Stop error = %v, want ErrStopping", err)
+	}
+}
+
+func TestService_LogsEachBatchWrite(t *testing.T) {
+	var out bytes.Buffer
+	svc, _ := newServiceLogging(t, sampleArchive(t), slog.New(slog.NewJSONHandler(&out, nil)))
+	if _, err := svc.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	waitForState(t, svc, store.StateFinished)
+	if err := svc.Wait(context.Background()); err != nil { // the run has logged its outcome
+		t.Fatal(err)
+	}
+
+	type batch struct {
+		RunID          int64   `json:"run_id"`
+		Files          int     `json:"files"`
+		Inserted       int     `json:"inserted"`
+		Duplicates     int     `json:"duplicates"`
+		Skipped        int     `json:"skipped"`
+		DurationMS     float64 `json:"duration_ms"`
+		FilesProcessed int     `json:"files_processed"`
+		TotalFiles     int     `json:"total_files"`
+	}
+	var got []batch
+	dec := json.NewDecoder(&out)
+	for dec.More() {
+		var rec struct {
+			Msg string `json:"msg"`
+			batch
+		}
+		if err := dec.Decode(&rec); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Msg == "batch written" {
+			got = append(got, rec.batch)
+		}
+	}
+
+	// Five files in batches of two, one of them a duplicate of an earlier email.
+	want := []batch{
+		{RunID: 1, Files: 2, Inserted: 1, Duplicates: 1, FilesProcessed: 2, TotalFiles: 5},
+		{RunID: 1, Files: 2, Inserted: 2, FilesProcessed: 4, TotalFiles: 5},
+		{RunID: 1, Files: 1, Inserted: 1, FilesProcessed: 5, TotalFiles: 5},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("logged %d batch records, want %d: %+v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i].DurationMS <= 0 {
+			t.Errorf("batch %d duration_ms = %v, want a positive duration", i, got[i].DurationMS)
+		}
+		got[i].DurationMS = 0
+		if got[i] != want[i] {
+			t.Errorf("batch %d logged %+v, want %+v", i, got[i], want[i])
+		}
 	}
 }

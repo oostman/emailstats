@@ -49,8 +49,9 @@ Migrations live in `internal/store/migrations/` and run on startup.
 | `sender_counts` | Materialized unique email counts per sender, indexed by `(emails DESC, sender)` for fast `GET /top-senders`. |
 | `runs` | Ingestion attempts: `state` (`running`, `finished`, `failed`), `lease_until`, `archive_hash`, `total_files`, `files_processed`, `unique_emails`, `skipped`, `error`. |
 
-Concurrency across replicas is enforced in Postgres:
-- A unique partial index (`runs_one_running`) allows at most one `running` row across all instances.
+Concurrency and run admission are enforced in Postgres (`StartRun`):
+- **Ingest once**: `POST /start` is accepted only when no run exists (`idle`) or the latest run `failed`. Once a run reaches `finished`, further `POST /start` requests are refused with `409 Conflict` until `reset-db` clears the imported data.
+- A unique partial index (`runs_one_running`) allows at most one `running` row across all instances; concurrent `POST /start` calls while a run is active also return `409 Conflict`.
 - The active worker periodically extends `lease_until` (`HEARTBEAT_INTERVAL`).
 - If an instance crashes and its lease expires (`STALE_AFTER`), the next `POST /start` marks the stale run failed and takes over.
 - Every batch checks lease ownership before committing, so a partitioned or slow worker that lost its lease stops writing cleanly.

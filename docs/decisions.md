@@ -41,9 +41,9 @@ This also clarified the status fields:
 - **Decision**: Follow Mat Ryer's `run(ctx, getenv, logOut)` pattern with `net/http` and `log/slog`. Only `pgx` and OpenTelemetry are external dependencies.
 - **Why**: Keeps the codebase small, readable, and easy to reason about. Passing environment and I/O into `run()` lets tests boot the entire application and verify real HTTP + Postgres behavior without mocking frameworks.
 
-### Explicit `reset-db` instead of `POST /start?force=true`
-- **Decision**: Remove destructive force-start from the HTTP API in favor of a CLI command (`emailstats reset-db`), and check the archive's SHA-256 before resuming a partial run.
-- **Why**: Accidentally wiping a dataset or mixing two archives through a single query parameter is too easy. Separating operational resets from normal `POST /start` retries makes retries safe by default.
+### Ingest once, then refuse (`409`) until explicit `reset-db`
+- **Decision**: Once an ingestion reaches `finished`, `POST /start` refuses further runs with `409 Conflict` (only `idle` or `failed` states can start). Re-ingesting or switching archives requires running the `emailstats reset-db` CLI command rather than a destructive `POST /start?force=true` HTTP flag, and retrying a `failed` run verifies the archive's SHA-256 first.
+- **Why**: Treating a completed dataset as immutable prevents redundant ~25s re-reads from accidental or retried `POST /start` calls, avoids silently mixing two archives, and keeps destructive resets out of the unauthenticated HTTP surface. Normal `POST /start` calls stay safe by default.
 
 ## 3. Trade-offs & next steps
 

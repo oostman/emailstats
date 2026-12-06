@@ -183,22 +183,31 @@ func TestService_LogsEachBatchWrite(t *testing.T) {
 		}
 	}
 
-	// Five files in batches of two, one of them a duplicate of an earlier email.
-	want := []batch{
-		{RunID: 1, Files: 2, Inserted: 1, Duplicates: 1, FilesProcessed: 2, TotalFiles: 5},
-		{RunID: 1, Files: 2, Inserted: 2, FilesProcessed: 4, TotalFiles: 5},
-		{RunID: 1, Files: 1, Inserted: 1, FilesProcessed: 5, TotalFiles: 5},
+	// Parallel parsing can put the duplicate in any batch, so only batch sizes
+	// and cumulative progress are ordered; inserted and duplicate totals are not.
+	wantFiles := []int{2, 2, 1}
+	wantProcessed := []int{2, 4, 5}
+	if len(got) != len(wantFiles) {
+		t.Fatalf("logged %d batch records, want %d: %+v", len(got), len(wantFiles), got)
 	}
-	if len(got) != len(want) {
-		t.Fatalf("logged %d batch records, want %d: %+v", len(got), len(want), got)
-	}
-	for i := range want {
+	var inserted, duplicates int
+	for i := range got {
 		if got[i].DurationMS <= 0 {
 			t.Errorf("batch %d duration_ms = %v, want a positive duration", i, got[i].DurationMS)
 		}
-		got[i].DurationMS = 0
-		if got[i] != want[i] {
-			t.Errorf("batch %d logged %+v, want %+v", i, got[i], want[i])
+		if got[i].RunID != 1 || got[i].Files != wantFiles[i] || got[i].Skipped != 0 ||
+			got[i].FilesProcessed != wantProcessed[i] || got[i].TotalFiles != 5 {
+			t.Errorf("batch %d logged %+v, want run_id=1 files=%d skipped=0 files_processed=%d total_files=5",
+				i, got[i], wantFiles[i], wantProcessed[i])
 		}
+		if got[i].Duplicates != got[i].Files-got[i].Skipped-got[i].Inserted {
+			t.Errorf("batch %d duplicates = %d, want files - skipped - inserted = %d",
+				i, got[i].Duplicates, got[i].Files-got[i].Skipped-got[i].Inserted)
+		}
+		inserted += got[i].Inserted
+		duplicates += got[i].Duplicates
+	}
+	if inserted != 4 || duplicates != 1 {
+		t.Errorf("logged inserted/duplicates totals = %d/%d, want 4/1", inserted, duplicates)
 	}
 }

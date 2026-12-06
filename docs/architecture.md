@@ -21,12 +21,12 @@ The HTTP API is stateless and reads directly from Postgres. `POST /start` acquir
 
 ## Ingestion pipeline
 
-1. **Archive reader** streams tar entries from the gzip reader into a bounded channel.
-2. **Parse workers** (`INGEST_WORKERS`, default `runtime.NumCPU()`) parse, clean, and hash each email (rules in [dataset.md](dataset.md)).
-3. **Batch writer** groups results into transactions of `INGEST_BATCH_SIZE` files (default `1000`). Because channels are bounded, a slow database applies backpressure to the reader and memory stays bounded.
+1. **Archive reader** streams tar entries from the gzip reader into a fixed-size queue (a bounded channel), waiting whenever the queue is full.
+2. **Parse workers** (one per CPU core by default, `INGEST_WORKERS`) each take raw emails from the queue, clean them, and compute their hash, in parallel (rules in [dataset.md](dataset.md)).
+3. **Batch writer** groups results into transactions of `INGEST_BATCH_SIZE` files (default `1000`). Because the queues have a fixed size, a slow database makes the workers and then the reader wait (backpressure), so memory stays small.
 
 Inside each batch transaction, the writer:
-1. Verifies the run still holds its lease.
+1. Checks that the run still holds its lease (its time-limited claim on the ingestion slot, renewed by heartbeats), so a stalled worker that has been replaced cannot write.
 2. Inserts emails with `INSERT ... ON CONFLICT DO NOTHING RETURNING ...`.
 3. Increments `sender_counts` only for rows that were actually inserted.
 4. Updates `runs` (`files_processed`, `skipped`, `unique_emails`) atomically in the same transaction.

@@ -21,7 +21,7 @@ Ingestion instruments live in `internal/ingest/instrument.go`:
 | `emailstats.batch.duration` | Histogram | `s` | Time to write one batch transaction |
 | `emailstats.ingest.duration` | Histogram | `s` | Total run duration (tagged with `outcome`: `finished`, `failed`, `interrupted`, `lost`) |
 
-HTTP metrics and spans come from `otelhttp` in `cmd/emailstats/server.go`. `/healthz` and `/readyz` are excluded from both so probes do not drown out real traffic.
+HTTP metrics and spans come from `otelhttp` in `internal/app/server.go`. `/healthz` and `/readyz` are excluded from both so probes do not drown out real traffic.
 
 ## Traces
 

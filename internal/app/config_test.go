@@ -3,7 +3,6 @@ package app
 import (
 	"log/slog"
 	"testing"
-	"time"
 )
 
 func getenvFrom(env map[string]string) func(string) string {
@@ -33,16 +32,16 @@ func TestLoadConfig(t *testing.T) {
 			name: "defaults",
 			env:  required,
 			check: func(t *testing.T, c config) {
-				if c.HTTPAddr != ":8080" || c.BatchSize != 1000 || c.LogLevel != slog.LevelInfo || c.StaleAfter != 30*time.Second {
+				if c.HTTPAddr != ":8080" || c.BatchSize != 1000 || c.LogLevel != slog.LevelInfo {
 					t.Errorf("unexpected defaults: %+v", c)
 				}
 			},
 		},
 		{
 			name: "overrides",
-			env:  with(map[string]string{"HTTP_ADDR": ":9", "INGEST_WORKERS": "3", "LOG_LEVEL": "debug", "HEARTBEAT_INTERVAL": "1s", "STALE_AFTER": "4s"}),
+			env:  with(map[string]string{"HTTP_ADDR": ":9", "INGEST_WORKERS": "3", "INGEST_BATCH_SIZE": "50", "LOG_LEVEL": "debug"}),
 			check: func(t *testing.T, c config) {
-				if c.HTTPAddr != ":9" || c.Workers != 3 || c.LogLevel != slog.LevelDebug || c.HeartbeatInterval != time.Second {
+				if c.HTTPAddr != ":9" || c.Workers != 3 || c.BatchSize != 50 || c.LogLevel != slog.LevelDebug {
 					t.Errorf("unexpected config: %+v", c)
 				}
 			},
@@ -51,10 +50,7 @@ func TestLoadConfig(t *testing.T) {
 		{name: "missing dataset path", env: map[string]string{"DATABASE_URL": "x"}, wantErr: true},
 		{name: "workers not a number", env: with(map[string]string{"INGEST_WORKERS": "many"}), wantErr: true},
 		{name: "workers zero", env: with(map[string]string{"INGEST_WORKERS": "0"}), wantErr: true},
-		{name: "bad duration", env: with(map[string]string{"SHUTDOWN_TIMEOUT": "soon"}), wantErr: true},
-		{name: "zero duration", env: with(map[string]string{"SHUTDOWN_TIMEOUT": "0s"}), wantErr: true},
 		{name: "bad log level", env: with(map[string]string{"LOG_LEVEL": "loud"}), wantErr: true},
-		{name: "stale not longer than heartbeat", env: with(map[string]string{"HEARTBEAT_INTERVAL": "10s", "STALE_AFTER": "10s"}), wantErr: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

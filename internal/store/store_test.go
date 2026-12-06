@@ -315,15 +315,10 @@ func TestConcurrentStartsClaimOneRun(t *testing.T) {
 	}
 }
 
-func TestRetryRequiresSameArchiveWhenEmailsExist(t *testing.T) {
+func TestStartRun_RetryRequiresSameSourceWhenEmailsExist(t *testing.T) {
 	ctx := t.Context()
 	s, src := newStore(t)
-	original := sha256.Sum256([]byte("original archive"))
-	changed := sha256.Sum256([]byte("replacement archive"))
 	first := mustStart(t, s, src)
-	if err := s.SetArchive(ctx, first, 2, original); err != nil {
-		t.Fatal(err)
-	}
 	if _, err := s.InsertBatch(ctx, first, src, []store.Item{item("a", "a@example.com")}, 1, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -337,20 +332,12 @@ func TestRetryRequiresSameArchiveWhenEmailsExist(t *testing.T) {
 	if _, err := s.StartRun(ctx, other, time.Minute); !errors.Is(err, store.ErrArchiveChanged) {
 		t.Fatalf("StartRun(other source) = %v, want ErrArchiveChanged", err)
 	}
+
 	retry := mustStart(t, s, src)
-	if err := s.SetArchive(ctx, retry, 2, changed); !errors.Is(err, store.ErrArchiveChanged) {
-		t.Fatalf("SetArchive(changed) = %v, want ErrArchiveChanged", err)
-	}
-	if err := s.FailRun(ctx, retry, store.ErrArchiveChanged.Error()); err != nil {
-		t.Fatal(err)
-	}
-	retry = mustStart(t, s, src)
-	if err := s.SetArchive(ctx, retry, 2, original); err != nil {
-		t.Fatalf("SetArchive(original) = %v", err)
-	}
 	if _, err := s.InsertBatch(ctx, retry, src, []store.Item{item("a", "a@example.com"), item("b", "b@example.com")}, 2, 0); err != nil {
 		t.Fatal(err)
 	}
+
 	status, err := s.LatestRun(ctx)
 	if err != nil || status == nil || status.UniqueEmails != 2 || status.FilesProcessed != 2 {
 		t.Fatalf("LatestRun() = %+v, %v; want two processed and two unique", status, err)
@@ -365,7 +352,7 @@ func TestRunProgress(t *testing.T) {
 		t.Fatalf("LatestRun() = %v, %v, want nil, nil before any run", r, err)
 	}
 	run := mustStart(t, s, src)
-	if err := s.SetArchive(ctx, run, 10, sha256.Sum256([]byte("archive"))); err != nil {
+	if err := s.SetTotalFiles(ctx, run, 10); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Heartbeat(ctx, run, time.Minute); err != nil {

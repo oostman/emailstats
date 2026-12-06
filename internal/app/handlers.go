@@ -91,7 +91,7 @@ const genericFailure = "ingestion failed, see service logs"
 // error message from a dependency, which can contain file paths or database details.
 func publicReason(stored string) string {
 	switch stored {
-	case "", ingest.ReasonShutdown, store.ReasonHeartbeatLost, store.ErrArchiveChanged.Error():
+	case "", ingest.ReasonShutdown, store.ReasonHeartbeatLost:
 		return stored
 	}
 	return genericFailure

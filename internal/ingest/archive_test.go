@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"os"
 	"path/filepath"
@@ -15,14 +14,13 @@ import (
 	"github.com/oostman/emailstats/internal/testutil"
 )
 
-func countFiles(ctx context.Context, src Source) (int64, error) {
-	raw, release, err := openArchive(ctx, src)
+func countArchive(ctx context.Context, path string) (int64, error) {
+	raw, err := openArchive(path)
 	if err != nil {
 		return 0, err
 	}
-	defer release()
-	n, _, err := countAndHashArchive(ctx, raw)
-	return n, err
+	defer raw.Close() //nolint:errcheck
+	return countFiles(ctx, raw)
 }
 
 func TestCountFiles(t *testing.T) {
@@ -43,8 +41,7 @@ func TestCountFiles(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			src := FileSource{Path: testutil.WriteArchive(t, tt.files...)}
-			got, err := countFiles(t.Context(), src)
+			got, err := countArchive(t.Context(), testutil.WriteArchive(t, tt.files...))
 			if err != nil {
 				t.Fatalf("CountFiles() error = %v", err)
 			}
@@ -62,17 +59,18 @@ func TestCountFiles_Errors(t *testing.T) {
 	}
 	tests := []struct {
 		name string
-		src  Source
+		path string
 	}{
-		{"missing file", FileSource{Path: filepath.Join(t.TempDir(), "nope.tar.gz")}},
-		{"not a gzip stream", FileSource{Path: notGzip}},
-		{"absolute member path", FileSource{Path: testutil.WriteArchive(t, testutil.F("/message", "email"))}},
-		{"member escapes archive root", FileSource{Path: testutil.WriteArchive(t, testutil.F("mail/../../message", "email"))}},
-		{"member named dot", FileSource{Path: testutil.WriteArchive(t, testutil.F(".", "email"))}},
+		{"missing file", filepath.Join(t.TempDir(), "nope.tar.gz")},
+		{"not a regular file", t.TempDir()},
+		{"not a gzip stream", notGzip},
+		{"absolute member path", testutil.WriteArchive(t, testutil.F("/message", "email"))},
+		{"member escapes archive root", testutil.WriteArchive(t, testutil.F("mail/../../message", "email"))},
+		{"member named dot", testutil.WriteArchive(t, testutil.F(".", "email"))},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := countFiles(t.Context(), tt.src); err == nil {
+			if _, err := countArchive(t.Context(), tt.path); err == nil {
 				t.Error("CountFiles() error = nil, want an error")
 			}
 		})
@@ -80,33 +78,33 @@ func TestCountFiles_Errors(t *testing.T) {
 }
 
 func TestCountFiles_RejectsCorruptGzipTrailer(t *testing.T) {
-	src := FileSource{Path: testutil.WriteArchive(t, testutil.F("maildir/a/inbox/1.", "x"))}
-	data, err := os.ReadFile(src.Path)
+	path := testutil.WriteArchive(t, testutil.F("maildir/a/inbox/1.", "x"))
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	data[len(data)-8] ^= 0xff // the CRC32 sits in the last 8 bytes of a gzip stream
-	if err := os.WriteFile(src.Path, data, 0o600); err != nil {
+	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := countFiles(t.Context(), src); err == nil {
+	if _, err := countArchive(t.Context(), path); err == nil {
 		t.Error("CountFiles() error = nil, want a checksum error")
 	}
 }
 
 func TestCountFiles_StopsWhenContextCanceled(t *testing.T) {
-	src := FileSource{Path: testutil.WriteArchive(t, testutil.F("maildir/a/inbox/1.", "x"))}
+	path := testutil.WriteArchive(t, testutil.F("maildir/a/inbox/1.", "x"))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := countFiles(ctx, src); !errors.Is(err, context.Canceled) {
+	if _, err := countArchive(ctx, path); !errors.Is(err, context.Canceled) {
 		t.Errorf("CountFiles() error = %v, want context.Canceled", err)
 	}
 }
 
 // archiveClaiming returns an archive whose only member declares the given size but has no content.
 // The size limit is checked on the header, so the test needs no large archive.
-func archiveClaiming(t *testing.T, size int64) FileSource {
+func archiveClaiming(t *testing.T, size int64) string {
 	t.Helper()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
@@ -121,7 +119,7 @@ func archiveClaiming(t *testing.T, size int64) FileSource {
 	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return FileSource{Path: path}
+	return path
 }
 
 func TestCountFiles_EnforcesEmailSizeLimit(t *testing.T) {
@@ -135,7 +133,7 @@ func TestCountFiles_EnforcesEmailSizeLimit(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := countFiles(t.Context(), archiveClaiming(t, tt.size))
+			_, err := countArchive(t.Context(), archiveClaiming(t, tt.size))
 
 			// Both archives are cut short, so both fail; only the oversized one fails on the limit.
 			if err == nil {
@@ -145,22 +143,5 @@ func TestCountFiles_EnforcesEmailSizeLimit(t *testing.T) {
 				t.Errorf("countFiles() error = %v, want size limit error = %v", err, tt.wantTooLarge)
 			}
 		})
-	}
-}
-
-func TestCountAndHashArchive_HashesTheCompressedArchive(t *testing.T) {
-	path := testutil.WriteArchive(t, testutil.F("maildir/a/inbox/1.", "x"), testutil.F("maildir/a/inbox/2.", "y"))
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	n, hash, err := countAndHashArchive(t.Context(), bytes.NewReader(data))
-
-	if err != nil || n != 2 {
-		t.Fatalf("countAndHashArchive() = %d, %v; want 2 files", n, err)
-	}
-	if want := sha256.Sum256(data); hash != want {
-		t.Errorf("hash = %x, want the SHA-256 of the archive file %x", hash, want)
 	}
 }

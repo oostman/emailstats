@@ -15,7 +15,7 @@ var (
 	ErrRunActive = errors.New("store: an ingestion is already running")
 	// ErrAlreadyFinished means the latest ingestion finished.
 	ErrAlreadyFinished = errors.New("store: ingestion already finished")
-	// ErrArchiveChanged means a retry would mix data from different archives.
+	// ErrArchiveChanged means a retry would mix data from a different dataset path.
 	ErrArchiveChanged = errors.New("store: archive changed; reset the database before importing it")
 	// ErrRunLost means the run is no longer in the running state, for example its heartbeat expired and it was taken over.
 	ErrRunLost = errors.New("store: run is no longer running")
@@ -125,9 +125,8 @@ func (s *Store) StartRun(ctx context.Context, sourceID int64, staleAfter time.Du
 
 	var latest string
 	var priorSource, unique int64
-	var archiveHash []byte
 	switch err := tx.QueryRowContext(ctx,
-		`SELECT state, source_id, unique_emails, archive_hash FROM runs ORDER BY id DESC LIMIT 1`).Scan(&latest, &priorSource, &unique, &archiveHash); {
+		`SELECT state, source_id, unique_emails FROM runs ORDER BY id DESC LIMIT 1`).Scan(&latest, &priorSource, &unique); {
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:
 		return 0, err
@@ -140,9 +139,9 @@ func (s *Store) StartRun(ctx context.Context, sourceID int64, staleAfter time.Du
 	}
 
 	var id int64
-	err = tx.QueryRowContext(ctx, `INSERT INTO runs (state, source_id, unique_emails, lease_until, archive_hash)
-		 VALUES ('running', $1, $2, clock_timestamp() + make_interval(secs => $3), $4) RETURNING id`,
-		sourceID, unique, staleAfter.Seconds(), archiveHash).Scan(&id)
+	err = tx.QueryRowContext(ctx, `INSERT INTO runs (state, source_id, unique_emails, lease_until)
+		 VALUES ('running', $1, $2, clock_timestamp() + make_interval(secs => $3)) RETURNING id`,
+		sourceID, unique, staleAfter.Seconds()).Scan(&id)
 	if err != nil {
 		return 0, err
 	}
@@ -182,30 +181,10 @@ func (s *Store) Heartbeat(ctx context.Context, runID int64, staleAfter time.Dura
 		 WHERE id = $1 AND state = 'running' AND lease_until > clock_timestamp()`, runID, staleAfter.Seconds()))
 }
 
-// SetArchive records the pre-pass result. If committed emails exist, require a known,
-// matching fingerprint before the retry can write any batches.
-func (s *Store) SetArchive(ctx context.Context, runID, total int64, hash [32]byte) error {
-	var result string
-	err := s.db.QueryRowContext(ctx, `WITH saved AS (
-		UPDATE runs SET total_files = $2, archive_hash = $3
-		WHERE id = $1 AND state = 'running' AND lease_until > clock_timestamp()
-		  AND (unique_emails = 0 OR archive_hash = $3)
-		RETURNING 1
-	)
-	SELECT CASE WHEN EXISTS (SELECT 1 FROM saved) THEN 'saved'
-	            WHEN EXISTS (SELECT 1 FROM runs WHERE id = $1 AND state = 'running' AND lease_until > clock_timestamp())
-	            THEN 'changed' ELSE 'lost' END`, runID, total, hash[:]).Scan(&result)
-	if err != nil {
-		return err
-	}
-	switch result {
-	case "saved":
-		return nil
-	case "changed":
-		return ErrArchiveChanged
-	default:
-		return ErrRunLost
-	}
+// SetTotalFiles records how many files the archive holds, so progress can be reported.
+func (s *Store) SetTotalFiles(ctx context.Context, runID, total int64) error {
+	return requireRunning(s.db.ExecContext(ctx,
+		`UPDATE runs SET total_files = $2 WHERE id = $1 AND state = 'running' AND lease_until > clock_timestamp()`, runID, total))
 }
 
 // FinishRun marks the run finished.

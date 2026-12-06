@@ -49,6 +49,6 @@ This also clarified the status fields:
 
 - **No fuzzy deduplication**: Quoted replies or mailing-list footers change the cleaned body and stay distinct. Identical sends to different recipients can merge because recipients are excluded from the hash, and ~270 unparseable `Date` headers leave `sent_at` null (though the raw header is still hashed).
 - **Full archive re-read on retry**: Re-reading after a failure is cheap at this size and Postgres skips existing hashes. For much larger datasets, we would checkpoint progress per archive member.
-- **Single gzip stream bottleneck**: One `.tar.gz` cannot be split across readers, so a single reader feeds parallel parsers. At larger scale, inputs would arrive as separate objects (e.g., S3 via the `Source` interface) distributed across workers with a `FOR UPDATE SKIP LOCKED` queue while keeping the API stateless.
+- **Single gzip stream bottleneck**: One `.tar.gz` cannot be split across readers, so a single reader feeds parallel parsers. At larger scale, inputs would arrive as separate objects (e.g., S3, behind a small source abstraction) distributed across workers with a `FOR UPDATE SKIP LOCKED` queue while keeping the API stateless.
 - **One dataset at a time**: Serving multiple datasets concurrently would require a `dataset_id` column on the tables and scoping the routes.
 - **No built-in authentication**: The service assumes it runs behind an API gateway; `docker-compose.yml` binds ports to `127.0.0.1` only.

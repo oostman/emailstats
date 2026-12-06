@@ -42,9 +42,6 @@ func startApp(t *testing.T, archivePath string) (baseURL, databaseURL string) {
 		"HTTP_ADDR":          addr,
 		"INGEST_WORKERS":     "2",
 		"INGEST_BATCH_SIZE":  "2",
-		"HEARTBEAT_INTERVAL": "50ms",
-		"STALE_AFTER":        "5s",
-		"SHUTDOWN_TIMEOUT":   "5s",
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	var runErr error

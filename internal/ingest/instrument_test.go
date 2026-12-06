@@ -68,7 +68,7 @@ func TestService_EmitsMetricsAndSpans(t *testing.T) {
 	recorder := tracetest.NewSpanRecorder()
 	tracerProvider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
 
-	svc, _ := newServiceWith(t, sampleArchive(t), quietLog, ingest.Settings{
+	svc, _, _ := newServiceWith(t, sampleArchive(t), quietLog, ingest.Settings{
 		Meter:  meterProvider.Meter("test"),
 		Tracer: tracerProvider.Tracer("test"),
 	})

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -24,10 +25,11 @@ const ReasonShutdown = "interrupted by shutdown"
 
 // Settings configures the Service.
 type Settings struct {
-	Workers           int
-	BatchSize         int
+	Workers   int
+	BatchSize int
+	// HeartbeatInterval is how often a running ingestion renews its lease. It defaults to 5 seconds.
 	HeartbeatInterval time.Duration
-	// StaleAfter is how long a run may go without a heartbeat before another start takes it over.
+	// StaleAfter is how long a run may go without a heartbeat before another start takes it over. It defaults to 30 seconds.
 	StaleAfter time.Duration
 	// Meter and Tracer default to the global OpenTelemetry providers, which do nothing
 	// unless the application installed an SDK.
@@ -58,11 +60,11 @@ const StateIdle = "idle"
 // Service starts ingestions and reports their progress. Canceling the context it was created
 // with interrupts a running ingestion, and Wait blocks until that ingestion has recorded its outcome.
 type Service struct {
-	st  *store.Store
-	src Source
-	set Settings
-	log *slog.Logger
-	ins *instruments
+	st   *store.Store
+	path string
+	set  Settings
+	log  *slog.Logger
+	ins  *instruments
 
 	sourceID int64
 	ctx      context.Context
@@ -72,9 +74,15 @@ type Service struct {
 	wg      sync.WaitGroup
 }
 
-// NewService registers the dataset source in the store and returns a Service ingesting src into st.
+// NewService registers the dataset archive at path in the store and returns a Service ingesting it into st.
 // Ingestions run until ctx is canceled.
-func NewService(ctx context.Context, st *store.Store, src Source, set Settings, log *slog.Logger) (*Service, error) {
+func NewService(ctx context.Context, st *store.Store, path string, set Settings, log *slog.Logger) (*Service, error) {
+	if set.HeartbeatInterval == 0 {
+		set.HeartbeatInterval = 5 * time.Second
+	}
+	if set.StaleAfter == 0 {
+		set.StaleAfter = 30 * time.Second
+	}
 	if set.Meter == nil {
 		set.Meter = otel.Meter(instrumentationName)
 	}
@@ -85,11 +93,20 @@ func NewService(ctx context.Context, st *store.Store, src Source, set Settings, 
 	if err != nil {
 		return nil, err
 	}
-	sourceID, err := st.EnsureSource(ctx, src.URI())
+	sourceID, err := st.EnsureSource(ctx, fileURI(path))
 	if err != nil {
 		return nil, fmt.Errorf("register source: %w", err)
 	}
-	return &Service{st: st, src: src, set: set, log: log, ins: ins, sourceID: sourceID, ctx: ctx}, nil
+	return &Service{st: st, path: path, set: set, log: log, ins: ins, sourceID: sourceID, ctx: ctx}, nil
+}
+
+// fileURI identifies the archive in the database, so a retry can tell whether it reads the same dataset.
+func fileURI(path string) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = path
+	}
+	return "file://" + abs
 }
 
 const instrumentationName = "github.com/oostman/emailstats/internal/ingest"
@@ -168,20 +185,20 @@ func (s *Service) execute(runID int64) {
 }
 
 func (s *Service) countAndProcess(ctx context.Context, runID int64, log *slog.Logger) error {
-	raw, closeArchive, err := openArchive(ctx, s.src)
+	raw, err := openArchive(s.path)
 	if err != nil {
-		return err
+		return fmt.Errorf("open %s: %w", s.path, err)
 	}
-	defer closeArchive()
+	defer raw.Close() //nolint:errcheck
 
 	countCtx, countSpan := s.ins.tracer.Start(ctx, "ingest.count_files")
-	total, hash, err := countAndHashArchive(countCtx, raw)
+	total, err := countFiles(countCtx, raw)
 	countSpan.SetAttributes(attribute.Int64("total_files", total))
 	countSpan.End()
 	if err != nil {
 		return fmt.Errorf("count files: %w", err)
 	}
-	if err := s.st.SetArchive(ctx, runID, total, hash); err != nil {
+	if err := s.st.SetTotalFiles(ctx, runID, total); err != nil {
 		return err
 	}
 	if _, err := raw.Seek(0, io.SeekStart); err != nil {
@@ -269,8 +286,6 @@ func (s *Service) recordOutcome(logCtx context.Context, runID int64, runErr erro
 		reason, interrupted := runErr.Error(), s.ctx.Err() != nil
 		if interrupted {
 			reason = ReasonShutdown
-		} else if errors.Is(runErr, store.ErrArchiveChanged) {
-			reason = store.ErrArchiveChanged.Error()
 		}
 		if err := s.st.FailRun(ctx, runID, reason); err != nil {
 			log.ErrorContext(logCtx, "record failure failed", "error", err)

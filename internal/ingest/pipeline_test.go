@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"testing"
 	"time"
@@ -26,7 +27,7 @@ func TestProcess_DeduplicatesAcrossFolders(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	src := writeArchive(t,
+	path := testutil.WriteArchive(t,
 		testutil.F("maildir/", ""),
 		testutil.F("maildir/kay/", ""),
 		testutil.F("maildir/kay/inbox/1.", testutil.Email("1", `\kay\Inbox`, "Kay.Mann@enron.com", "Contract", "Please sign.\r\n")),
@@ -38,7 +39,7 @@ func TestProcess_DeduplicatesAcrossFolders(t *testing.T) {
 
 	// OnBatch runs on the goroutine that called Process, so appending needs no lock.
 	var batches []ingest.BatchStats
-	err = processFile(ctx, src, s, run, srcID, ingest.Options{
+	err = processFile(ctx, path, s, run, srcID, ingest.Options{
 		Workers:   3,
 		BatchSize: 2,
 		OnBatch:   func(b ingest.BatchStats) { batches = append(batches, b) },
@@ -93,18 +94,18 @@ func TestProcess_Errors(t *testing.T) {
 	tests := []struct {
 		name    string
 		ctx     context.Context
-		src     ingest.Source
+		path    string
 		writer  ingest.BatchWriter
 		wantErr error
 	}{
-		{"writer error stops the pipeline", context.Background(), writeArchive(t, many...), failingWriter{boom}, boom},
-		{"canceled context stops the pipeline", canceled, writeArchive(t, many...), failingWriter{nil}, context.Canceled},
+		{"writer error stops the pipeline", context.Background(), testutil.WriteArchive(t, many...), failingWriter{boom}, boom},
+		{"canceled context stops the pipeline", canceled, testutil.WriteArchive(t, many...), failingWriter{nil}, context.Canceled},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			done := make(chan error, 1)
 			go func() {
-				done <- processFile(tt.ctx, tt.src, tt.writer, 1, 1, ingest.Options{Workers: 2, BatchSize: 5})
+				done <- processFile(tt.ctx, tt.path, tt.writer, 1, 1, ingest.Options{Workers: 2, BatchSize: 5})
 			}()
 			select {
 			case err := <-done:
@@ -118,14 +119,8 @@ func TestProcess_Errors(t *testing.T) {
 	}
 }
 
-func writeArchive(t *testing.T, files ...testutil.File) ingest.FileSource {
-	t.Helper()
-	return ingest.FileSource{Path: testutil.WriteArchive(t, files...)}
-}
-
-func processFile(ctx context.Context, src ingest.Source, writer ingest.BatchWriter, runID, srcID int64, options ingest.Options) error {
-	// Open ignores cancellation so that a canceled ctx is seen by Process rather than by Open.
-	raw, err := src.Open(context.WithoutCancel(ctx))
+func processFile(ctx context.Context, path string, writer ingest.BatchWriter, runID, srcID int64, options ingest.Options) error {
+	raw, err := os.Open(path)
 	if err != nil {
 		return err
 	}

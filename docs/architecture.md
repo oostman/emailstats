@@ -16,8 +16,8 @@ The HTTP API is stateless and reads directly from Postgres. `POST /start` acquir
 
 - **Format**: a `.tar.gz` archive containing one raw RFC 822 email per regular file, in any directory layout.
 - **Safety bounds**: member paths must be archive-relative, and individual files are capped at 32 MiB.
-- **Two passes**: the current `FileSource` reader requires a seekable file. Pass 1 counts regular files (so `GET /status` can report `total_files`) and hashes the compressed archive; pass 2 streams and ingests the emails. Keep the archive unchanged for the duration of a run.
-- **Resume guard**: if committed emails already exist when retrying a failed run, the service verifies the archive's SHA-256 fingerprint before writing another batch. Switching archives requires `reset-db` first.
+- **Two passes**: the archive must be a seekable local file. Pass 1 counts regular files (so `GET /status` can report `total_files`); pass 2 streams and ingests the emails. Keep the archive unchanged for the duration of a run.
+- **Resume guard**: if committed emails already exist when retrying a failed run, the retry must read the same dataset path; otherwise `POST /start` returns `409`. Switching datasets requires `reset-db` first.
 
 ## Ingestion pipeline
 
@@ -42,13 +42,13 @@ Migrations live in `internal/store/migrations/` and run on startup.
 | `sources` | Registered dataset URIs (`id`, `uri`). |
 | `emails` | One row per unique email: `hash` (PK), `sender`, `sent_at`, `subject`, `source_id`, `path`. No bodies stored. |
 | `sender_counts` | Materialized unique email counts per sender, indexed by `(emails DESC, sender)` for fast `GET /top-senders`. |
-| `runs` | Ingestion attempts: `state` (`running`, `finished`, `failed`), `lease_until`, `archive_hash`, `total_files`, `files_processed`, `unique_emails`, `skipped`, `error`. |
+| `runs` | Ingestion attempts: `state` (`running`, `finished`, `failed`), `lease_until`, `total_files`, `files_processed`, `unique_emails`, `skipped`, `error`. |
 
 Concurrency and run admission are enforced in Postgres (`StartRun`):
 - **Ingest once**: `POST /start` is accepted only when no run exists (`idle`) or the latest run `failed`. Once a run reaches `finished`, further `POST /start` requests are refused with `409 Conflict` until `reset-db` clears the imported data.
 - A unique partial index (`runs_one_running`) allows at most one `running` row across all instances; concurrent `POST /start` calls while a run is active also return `409 Conflict`.
-- The active worker periodically extends `lease_until` (`HEARTBEAT_INTERVAL`).
-- If an instance crashes and its lease expires (`STALE_AFTER`), the next `POST /start` marks the stale run failed and takes over.
+- The active worker extends `lease_until` every 5 seconds.
+- If an instance crashes and its lease expires (30 seconds without a heartbeat), the next `POST /start` marks the stale run failed and takes over.
 - Every batch checks lease ownership before committing, so a partitioned or slow worker that lost its lease stops writing cleanly.
 - `GET /status` reads progress and `unique_emails` from a single `runs` row and never mutates state.
 
@@ -58,7 +58,7 @@ Concurrency and run admission are enforced in Postgres (`StartRun`):
 
 On `SIGINT` or `SIGTERM`:
 1. The context cancels, interrupting any active ingestion.
-2. The HTTP server drains in-flight requests and the ingestion worker records `interrupted by shutdown` within the shared `SHUTDOWN_TIMEOUT` budget.
+2. The HTTP server drains in-flight requests and the ingestion worker records `interrupted by shutdown` within the 20 second shutdown budget.
 3. The database pool closes (skipped if the shutdown budget already expired so exit does not block).
 4. OpenTelemetry providers flush buffered signals last (up to 5s).
 
@@ -82,10 +82,9 @@ internal/telemetry   OTLP/HTTP setup and slog bridge
 | `HTTP_ADDR` | `:8080` | HTTP listen address |
 | `INGEST_WORKERS` | `runtime.NumCPU()` | Parallel parser goroutines |
 | `INGEST_BATCH_SIZE` | `1000` | Files committed per database transaction |
-| `HEARTBEAT_INTERVAL` | `5s` | How often an active run renews its lease |
-| `STALE_AFTER` | `30s` | Lease TTL before a dead run can be taken over (must exceed `HEARTBEAT_INTERVAL`) |
-| `SHUTDOWN_TIMEOUT` | `20s` | Shared budget for HTTP drain and ingestion cleanup (telemetry gets up to 5s after) |
 | `LOG_LEVEL` | `info` | `slog` level (`debug`, `info`, `warn`, `error`) |
+
+The lease timings (5 s heartbeat, 30 s stale threshold) and the 20 s shutdown budget are fixed in code.
 
 OpenTelemetry configuration uses standard `OTEL_*` variables; see [observability.md](observability.md).
 

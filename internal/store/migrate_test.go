@@ -29,8 +29,8 @@ func TestMigrate_CreatesSchemaAndIsIdempotent(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&applied); err != nil {
 		t.Fatal(err)
 	}
-	if applied != 2 {
-		t.Errorf("applied migrations = %d, want 2", applied)
+	if applied != 3 {
+		t.Errorf("applied migrations = %d, want 3", applied)
 	}
 }
 

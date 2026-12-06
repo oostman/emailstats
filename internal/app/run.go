@@ -19,6 +19,9 @@ import (
 	"github.com/oostman/emailstats/internal/telemetry"
 )
 
+// shutdownTimeout is the budget for draining HTTP requests and recording an interrupted ingestion.
+const shutdownTimeout = 20 * time.Second
+
 // Run starts the service and blocks until ctx is canceled or a termination signal arrives; OS inputs are parameters for tests.
 // Cleanup is deferred in reverse order: HTTP drains, a running ingestion records its interruption, the database closes, telemetry flushes.
 func Run(ctx context.Context, getenv func(string) string, logOut io.Writer) error {
@@ -57,11 +60,9 @@ func Run(ctx context.Context, getenv func(string) string, logOut io.Writer) erro
 		}
 	}()
 
-	svc, err := ingest.NewService(ctx, st, ingest.FileSource{Path: cfg.DatasetPath}, ingest.Settings{
-		Workers:           cfg.Workers,
-		BatchSize:         cfg.BatchSize,
-		HeartbeatInterval: cfg.HeartbeatInterval,
-		StaleAfter:        cfg.StaleAfter,
+	svc, err := ingest.NewService(ctx, st, cfg.DatasetPath, ingest.Settings{
+		Workers:   cfg.Workers,
+		BatchSize: cfg.BatchSize,
 	}, log)
 	if err != nil {
 		return fmt.Errorf("ingest service: %w", err)
@@ -93,7 +94,7 @@ func Run(ctx context.Context, getenv func(string) string, logOut io.Writer) erro
 	cancel()
 	log.Info("shutting down")
 
-	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancelShutdown()
 	httpErr := srv.Shutdown(shutdownCtx)
 	if httpErr != nil {

@@ -5,71 +5,25 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path"
-	"path/filepath"
 	"strings"
-	"sync"
 	"unicode/utf8"
 )
 
-// Source is where the dataset archive comes from. Only local files exist today;
-// an object storage implementation can be added without touching the pipeline.
-type Source interface {
-	// URI identifies the source in the database.
-	URI() string
-	// Open returns the raw .tar.gz stream.
-	Open(ctx context.Context) (io.ReadSeekCloser, error)
-}
-
-// FileSource reads the archive from a local path.
-type FileSource struct{ Path string }
-
-func (f FileSource) URI() string {
-	abs, err := filepath.Abs(f.Path)
-	if err != nil {
-		abs = f.Path
-	}
-	return "file://" + abs
-}
-
-func (f FileSource) Open(ctx context.Context) (io.ReadSeekCloser, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	info, err := os.Stat(f.Path)
+// openArchive opens the dataset archive, which must be a regular file because it is read twice.
+func openArchive(file string) (*os.File, error) {
+	info, err := os.Stat(file)
 	if err != nil {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", f.Path)
+		return nil, fmt.Errorf("%s is not a regular file", file)
 	}
-	return os.Open(f.Path)
-}
-
-// openArchive closes a blocked source on cancellation. The caller must release it on completion.
-func openArchive(ctx context.Context, src Source) (io.ReadSeekCloser, func(), error) {
-	rc, err := src.Open(ctx)
-	if err != nil {
-		return nil, nil, fmt.Errorf("open %s: %w", src.URI(), err)
-	}
-	closeSource := sync.OnceFunc(func() { _ = rc.Close() })
-	stopClose := context.AfterFunc(ctx, closeSource)
-	return &archiveStream{ReadSeekCloser: rc, closeSource: closeSource}, func() { stopClose(); closeSource() }, nil
-}
-
-type archiveStream struct {
-	io.ReadSeekCloser
-	closeSource func()
-}
-
-func (s *archiveStream) Close() error {
-	s.closeSource()
-	return nil
+	return os.Open(file)
 }
 
 type contextReader struct {
@@ -127,14 +81,12 @@ func eachFile(ctx context.Context, raw io.Reader, fn func(string, io.Reader) err
 	}
 }
 
-// countAndHashArchive reads the entire compressed archive so progress and retry identity
-// can be established before the first batch is written.
-func countAndHashArchive(ctx context.Context, raw io.Reader) (int64, [32]byte, error) {
-	digest := sha256.New()
+// countFiles reads the entire archive so progress can be reported before the first batch is written.
+func countFiles(ctx context.Context, raw io.Reader) (int64, error) {
 	var n int64
-	err := eachFile(ctx, io.TeeReader(raw, digest), func(string, io.Reader) error {
+	err := eachFile(ctx, raw, func(string, io.Reader) error {
 		n++
 		return nil
 	})
-	return n, [32]byte(digest.Sum(nil)), err
+	return n, err
 }

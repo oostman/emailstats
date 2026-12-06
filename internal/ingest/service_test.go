@@ -3,6 +3,7 @@ package ingest_test
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,17 +19,18 @@ import (
 var quietLog = slog.New(slog.NewTextHandler(io.Discard, nil))
 
 // newService returns a service and a function that interrupts it, like a shutdown signal does.
-func newService(t *testing.T, src ingest.Source) (svc *ingest.Service, interrupt func()) {
+func newService(t *testing.T, path string) (svc *ingest.Service, interrupt func()) {
 	t.Helper()
-	return newServiceWith(t, src, quietLog, ingest.Settings{})
+	svc, interrupt, _ = newServiceWith(t, path, quietLog, ingest.Settings{})
+	return svc, interrupt
 }
 
-// newServiceWith is newService with a logger and the meter and tracer from set.
-func newServiceWith(t *testing.T, src ingest.Source, log *slog.Logger, set ingest.Settings) (svc *ingest.Service, interrupt func()) {
+// newServiceWith is newService with a logger and the meter and tracer from set. It also returns the test database.
+func newServiceWith(t *testing.T, path string, log *slog.Logger, set ingest.Settings) (svc *ingest.Service, interrupt func(), db *sql.DB) {
 	t.Helper()
-	db := testutil.NewDB(t, store.Migrate)
+	db = testutil.NewDB(t, store.Migrate)
 	ctx, cancel := context.WithCancel(context.Background())
-	svc, err := ingest.NewService(ctx, store.New(db), src, ingest.Settings{
+	svc, err := ingest.NewService(ctx, store.New(db), path, ingest.Settings{
 		Workers:           2,
 		BatchSize:         2,
 		HeartbeatInterval: 50 * time.Millisecond,
@@ -40,7 +42,7 @@ func newServiceWith(t *testing.T, src ingest.Source, log *slog.Logger, set inges
 		t.Fatalf("NewService() error = %v", err)
 	}
 	t.Cleanup(func() { cancel(); _ = svc.Wait(context.Background()) })
-	return svc, cancel
+	return svc, cancel, db
 }
 
 func waitForState(t *testing.T, svc *ingest.Service, want string) ingest.Status {
@@ -61,8 +63,8 @@ func waitForState(t *testing.T, svc *ingest.Service, want string) ingest.Status 
 	}
 }
 
-func sampleArchive(t *testing.T) ingest.FileSource {
-	return writeArchive(t,
+func sampleArchive(t *testing.T) string {
+	return testutil.WriteArchive(t,
 		testutil.F("maildir/kay/inbox/1.", testutil.Email("1", "a", "kay@enron.com", "Contract", "Please sign.\r\n")),
 		testutil.F("maildir/kay/all_documents/1.", testutil.Email("2", "b", "kay@enron.com", "Contract", "Please sign.\r\n")),
 		testutil.F("maildir/vince/inbox/1.", testutil.Email("3", "c", "vince@enron.com", "Hello", "Hi.\r\n")),
@@ -71,45 +73,26 @@ func sampleArchive(t *testing.T) ingest.FileSource {
 	)
 }
 
-// gatedSource blocks the first read until released, keeping a run in the running state.
-type gatedSource struct {
-	ingest.Source
-	release chan struct{}
-}
-
-func (g gatedSource) Open(ctx context.Context) (io.ReadSeekCloser, error) {
-	rc, err := g.Source.Open(ctx)
+// blockBatchWrites keeps a started run in the running state until release is called. Locking the emails table
+// stalls the first batch insert, so the service needs no test hook.
+func blockBatchWrites(t *testing.T, db *sql.DB) (release func()) {
+	t.Helper()
+	tx, err := db.BeginTx(context.Background(), nil)
 	if err != nil {
-		return nil, err
+		t.Fatal(err)
 	}
-	return &gatedReader{rc: rc, release: g.release, ctx: ctx}, nil
-}
-
-type gatedReader struct {
-	rc      io.ReadSeekCloser
-	release chan struct{}
-	ctx     context.Context
-}
-
-func (g *gatedReader) Read(p []byte) (int, error) {
-	select {
-	case <-g.release:
-	case <-g.ctx.Done():
-		return 0, g.ctx.Err()
+	if _, err := tx.ExecContext(context.Background(), `LOCK TABLE emails IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
 	}
-	return g.rc.Read(p)
+	release = func() { _ = tx.Rollback() }
+	t.Cleanup(release)
+	return release
 }
-
-func (g *gatedReader) Seek(offset int64, whence int) (int64, error) {
-	return g.rc.Seek(offset, whence)
-}
-
-func (g *gatedReader) Close() error { return g.rc.Close() }
 
 func TestService_RejectsSecondStartWhileRunning(t *testing.T) {
 	ctx := context.Background()
-	release := make(chan struct{})
-	svc, _ := newService(t, gatedSource{sampleArchive(t), release})
+	svc, _, db := newServiceWith(t, sampleArchive(t), quietLog, ingest.Settings{})
+	release := blockBatchWrites(t, db)
 	if _, err := svc.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -122,13 +105,14 @@ func TestService_RejectsSecondStartWhileRunning(t *testing.T) {
 		t.Error("Finished = true while running")
 	}
 
-	close(release)
+	release()
 	waitForState(t, svc, store.StateFinished)
 }
 
 func TestService_StopInterruptsRunningIngestion(t *testing.T) {
 	ctx := context.Background()
-	svc, interrupt := newService(t, gatedSource{sampleArchive(t), make(chan struct{})})
+	svc, interrupt, db := newServiceWith(t, sampleArchive(t), quietLog, ingest.Settings{})
+	blockBatchWrites(t, db)
 	if _, err := svc.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +135,7 @@ func TestService_StopInterruptsRunningIngestion(t *testing.T) {
 
 func TestService_LogsEachBatchWrite(t *testing.T) {
 	var out bytes.Buffer
-	svc, _ := newServiceWith(t, sampleArchive(t), slog.New(slog.NewJSONHandler(&out, nil)), ingest.Settings{})
+	svc, _, _ := newServiceWith(t, sampleArchive(t), slog.New(slog.NewJSONHandler(&out, nil)), ingest.Settings{})
 	if _, err := svc.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}

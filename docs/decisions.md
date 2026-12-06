@@ -1,6 +1,6 @@
 # Design Decisions
 
-How `emailstats` evolved from the assignment requirements into its current design, along with the trade-offs we accepted.
+How `emailstats` evolved from the assignment requirements into its current design.
 
 ## 1. Interpreting the assignment
 
@@ -42,17 +42,9 @@ This also clarified the status fields:
 - **Why**: Coordination lives in the same database, so multiple replicas and crash recovery need no Redis, etcd, or other extra infrastructure.
 
 ### Plain `run()` and standard library first
-- **Decision**: Follow Mat Ryer's `run(ctx, getenv, logOut)` pattern with `net/http` and `log/slog`. Only `pgx` and OpenTelemetry are external dependencies.
+- **Decision**: Follow Mat Ryer's `run(ctx, getenv, logOut)` pattern ([How I write HTTP services in Go after 13 years](https://grafana.com/blog/how-i-write-http-services-in-go-after-13-years/)) with `net/http` and `log/slog`. Only `pgx` and OpenTelemetry are external dependencies.
 - **Why**: Keeps the codebase small, readable, and easy to reason about. Passing environment and I/O into `run()` lets tests boot the entire application and verify real HTTP + Postgres behavior without mocking frameworks.
 
 ### Ingest once, then refuse (`409`) until explicit `reset-db`
 - **Decision**: A finished dataset is final. `POST /start` returns `409` until an explicit `reset-db` (a CLI command, not a `POST /start?force=true` flag).
 - **Why**: Accidental or retried `POST /start` calls cannot trigger redundant re-reads or silently mix two archives, and destructive resets stay off the unauthenticated HTTP API.
-
-## 3. Trade-offs & next steps
-
-- **No fuzzy deduplication**: Quoted replies or mailing-list footers change the cleaned body and stay distinct. Identical sends to different recipients can merge because recipients are excluded from the hash, and ~270 unparseable `Date` headers leave `sent_at` null (though the raw header is still hashed).
-- **Full archive re-read on retry**: Re-reading after a failure is cheap at this size and Postgres skips existing hashes. For much larger datasets, we would checkpoint progress per archive member.
-- **Single gzip stream bottleneck**: One `.tar.gz` cannot be split across readers, so a single reader feeds parallel parsers. At larger scale, inputs would arrive as separate objects (e.g., S3, behind a small source abstraction) distributed across workers with a `FOR UPDATE SKIP LOCKED` queue while keeping the API stateless.
-- **One dataset at a time**: Serving multiple datasets concurrently would require a `dataset_id` column on the tables and scoping the routes.
-- **No built-in authentication**: The service assumes it runs behind an API gateway; `docker-compose.yml` binds ports to `127.0.0.1` only.

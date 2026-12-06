@@ -72,6 +72,6 @@ Database tests run in an isolated schema and are skipped when `TEST_DATABASE_URL
 | Document | Covers |
 |---|---|
 | [docs/architecture.md](docs/architecture.md) | System diagram, streaming pipeline, Postgres schema & leases, shutdown lifecycle, config, benchmarks |
-| [docs/decisions.md](docs/decisions.md) | From assignment to design: deduplication rules, key choices, trade-offs, and scaling path |
+| [docs/decisions.md](docs/decisions.md) | From assignment to design: deduplication rules and key choices |
 | [docs/observability.md](docs/observability.md) | OpenTelemetry metrics, traces, log correlation, and local Grafana setup |
 | [docs/dataset.md](docs/dataset.md) | Enron dataset structure and measurements behind the deduplication rules |

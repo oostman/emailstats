@@ -387,32 +387,52 @@ func TestRunProgress(t *testing.T) {
 	}
 }
 
-func TestTopSenders_OrderAndLimit(t *testing.T) {
+func TestTopSenders(t *testing.T) {
 	ctx := context.Background()
-	s, src := newStore(t)
-	run := mustStart(t, s, src)
+	tests := []struct {
+		name  string
+		limit int
+		want  []store.SenderCount
+	}{
+		{
+			name:  "limit below sender count",
+			limit: 1,
+			want:  []store.SenderCount{{Sender: "c@x.com", Emails: 5}},
+		},
+		{
+			name:  "ties are ordered by address",
+			limit: 3,
+			want:  []store.SenderCount{{Sender: "c@x.com", Emails: 5}, {Sender: "a@x.com", Emails: 3}, {Sender: "b@x.com", Emails: 3}},
+		},
+		{
+			name:  "limit above sender count returns all",
+			limit: 10,
+			want:  []store.SenderCount{{Sender: "c@x.com", Emails: 5}, {Sender: "a@x.com", Emails: 3}, {Sender: "b@x.com", Emails: 3}, {Sender: "d@x.com", Emails: 1}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, src := newStore(t)
+			run := mustStart(t, s, src)
+			var items []store.Item
+			for sender, n := range map[string]int{"b@x.com": 3, "a@x.com": 3, "c@x.com": 5, "d@x.com": 1} {
+				for i := range n {
+					items = append(items, item(fmt.Sprintf("%s-%d", sender, i), sender))
+				}
+			}
+			if _, err := s.InsertBatch(ctx, run, src, items, len(items), 0); err != nil {
+				t.Fatal(err)
+			}
 
-	var items []store.Item
-	add := func(sender string, n int) {
-		for i := range n {
-			items = append(items, item(fmt.Sprintf("%s-%d", sender, i), sender))
-		}
-	}
-	add("b@x.com", 3)
-	add("a@x.com", 3) // ties with b, so address order decides
-	add("c@x.com", 5)
-	add("d@x.com", 1)
-	if _, err := s.InsertBatch(ctx, run, src, items, len(items), 0); err != nil {
-		t.Fatal(err)
-	}
+			got, err := s.TopSenders(ctx, tt.limit)
 
-	got, err := s.TopSenders(ctx, 3)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []store.SenderCount{{Sender: "c@x.com", Emails: 5}, {Sender: "a@x.com", Emails: 3}, {Sender: "b@x.com", Emails: 3}}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("TopSenders(3) = %v, want %v", got, want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("TopSenders(%d) = %v, want %v", tt.limit, got, tt.want)
+			}
+		})
 	}
 }
 
@@ -461,17 +481,27 @@ func TestFailRun_DoesNotOverwriteAnEndedRun(t *testing.T) {
 	}
 }
 
-func TestEnsureSource_ReturnsTheSameIDForTheSameURI(t *testing.T) {
-	ctx := t.Context()
-	s, first := newStore(t)
-
-	second, err := s.EnsureSource(ctx, "file:///data/enron.tar.gz")
-
-	if err != nil || second != first {
-		t.Errorf("EnsureSource() = %d, %v; want the existing id %d", second, err, first)
+func TestEnsureSource(t *testing.T) {
+	tests := []struct {
+		name     string
+		uri      string
+		wantSame bool
+	}{
+		{name: "same URI returns the existing id", uri: "file:///data/enron.tar.gz", wantSame: true},
+		{name: "different URI gets a new id", uri: "file:///data/other.tar.gz", wantSame: false},
 	}
-	other, err := s.EnsureSource(ctx, "file:///data/other.tar.gz")
-	if err != nil || other == first {
-		t.Errorf("EnsureSource(other URI) = %d, %v; want a new id", other, err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, first := newStore(t)
+
+			got, err := s.EnsureSource(t.Context(), tt.uri)
+
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (got == first) != tt.wantSame {
+				t.Errorf("EnsureSource(%q) = %d, first id = %d, want same id: %t", tt.uri, got, first, tt.wantSame)
+			}
+		})
 	}
 }

@@ -2,12 +2,27 @@
 
 ## Overview
 
-```
-POST /start ─▶ API ─▶ Postgres ◀─ lease heartbeat ── ingestion goroutine
-GET  /status        runs, emails, sender_counts              │
-GET  /top-senders                                            ▼
-                                      archive reader ─▶ parse workers ─▶ batch writer
-                                      (tar.gz stream)   (clean + hash)   (1 tx / 1000 files)
+```mermaid
+flowchart LR
+    client([Client])
+    db[("Postgres<br/>runs, emails, sender_counts")]
+    archive[/"archive .tar.gz"/]
+
+    subgraph ingestion ["Background ingestion"]
+        reader[Archive reader]
+        workers["Parse workers<br/>clean and hash"]
+        writer["Batch writer<br/>1 transaction per 1000 files"]
+        heartbeat["Heartbeat<br/>renews the lease"]
+    end
+
+    client -- "POST /start" --> reader
+    client -- "GET /status, /top-senders" --> db
+    archive --> reader
+    reader -- queue --> workers
+    workers -- queue --> writer
+    writer --> db
+    heartbeat --> db
+    writer -. backpressure .-> reader
 ```
 
 The HTTP API is stateless and reads directly from Postgres. `POST /start` acquires a database-backed run lease and launches a background ingestion pipeline that streams the archive, parses and hashes emails in parallel, and commits results in batches.
@@ -34,6 +49,37 @@ Because deduplication and the progress counters commit in one transaction, retri
 
 When a run finishes, `FinishRun` refreshes the `sender_counts` materialized view in the same transaction, so `GET /top-senders` reflects the last finished run and stays empty or stale while an ingestion is running.
 
+### A run end to end
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant A as API
+    participant DB as Postgres
+    participant I as Ingestion
+
+    C->>A: POST /start
+    A->>DB: StartRun, claim the slot and set lease_until
+    A-->>C: 202 Accepted with the run id
+    A->>I: launch the run in the background
+
+    par Ingest
+        I->>DB: count files, store total_files
+        loop each batch of 1000 files
+            I->>DB: check lease, insert emails, update progress (one transaction)
+        end
+        I->>DB: FinishRun, mark finished and refresh sender_counts
+    and Heartbeat
+        loop every 5 seconds
+            I->>DB: push lease_until forward
+        end
+    end
+
+    C->>A: GET /status
+    A->>DB: read the latest run row
+    A-->>C: state and progress
+```
+
 ## Storage & multi-replica safety
 
 Migrations live in `internal/store/migrations/` and run on startup.
@@ -45,7 +91,20 @@ Migrations live in `internal/store/migrations/` and run on startup.
 | `sender_counts` | Materialized view: unique emails per sender, recomputed from `emails` on `FinishRun` and `reset-db` and indexed by `(emails DESC, sender)` for fast `GET /top-senders`. Because it is derived, one refresh repairs it after manual edits to `emails`. |
 | `runs` | Ingestion attempts: `state` (`running`, `finished`, `failed`), `lease_until`, `total_files`, `files_processed`, `unique_emails`, `skipped`, `error`. |
 
-Concurrency and run admission are enforced in Postgres (`StartRun`):
+Concurrency and run admission are enforced in Postgres (`StartRun`). A run moves through these states:
+
+```mermaid
+stateDiagram-v2
+    [*] --> idle
+    idle --> running: POST /start
+    running --> finished: all batches committed
+    running --> failed: error, shutdown or lease expired
+    failed --> running: POST /start retries
+    finished --> idle: reset-db
+    failed --> idle: reset-db
+```
+
+Rules:
 - **Ingest once**: `POST /start` is accepted only when no run exists (`idle`) or the latest run `failed`. Once a run reaches `finished`, further `POST /start` requests are refused with `409 Conflict` until `reset-db` clears the imported data.
 - A unique partial index (`runs_one_running`) allows at most one `running` row across all instances; concurrent `POST /start` calls while a run is active also return `409 Conflict`.
 - The active worker renews its lease with a heartbeat every 5 seconds: a small update that pushes `lease_until` 30 seconds into the future.

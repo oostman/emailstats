@@ -48,7 +48,7 @@ Migrations live in `internal/store/migrations/` and run on startup.
 Concurrency and run admission are enforced in Postgres (`StartRun`):
 - **Ingest once**: `POST /start` is accepted only when no run exists (`idle`) or the latest run `failed`. Once a run reaches `finished`, further `POST /start` requests are refused with `409 Conflict` until `reset-db` clears the imported data.
 - A unique partial index (`runs_one_running`) allows at most one `running` row across all instances; concurrent `POST /start` calls while a run is active also return `409 Conflict`.
-- The active worker extends `lease_until` every 5 seconds.
+- The active worker renews its lease with a heartbeat every 5 seconds: a small update that pushes `lease_until` 30 seconds into the future.
 - If an instance crashes and its lease expires (30 seconds without a heartbeat), the next `POST /start` marks the stale run failed and takes over.
 - Every batch checks lease ownership before committing, so a partitioned or slow worker that lost its lease stops writing cleanly.
 - `GET /status` reads progress and `unique_emails` from a single `runs` row and never mutates state.
@@ -57,7 +57,7 @@ Concurrency and run admission are enforced in Postgres (`StartRun`):
 
 `main` delegates to `app.Run(ctx, getenv, logOut)` in `internal/app/run.go`, which cleans up resources with `defer` in reverse order of setup.
 
-On `SIGINT` or `SIGTERM`:
+On `SIGINT` (Ctrl+C) or `SIGTERM` (`docker stop`):
 1. The context cancels, interrupting any active ingestion.
 2. The HTTP server drains in-flight requests and the ingestion worker records `interrupted by shutdown` within the 20 second shutdown budget.
 3. The database pool closes (skipped if the shutdown budget already expired so exit does not block).

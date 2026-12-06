@@ -6,11 +6,11 @@ import (
 	"testing"
 
 	"github.com/oostman/emailstats/internal/store"
-	"github.com/oostman/emailstats/internal/testdb"
+	"github.com/oostman/emailstats/internal/testutil"
 )
 
 func TestMigrate_CreatesSchemaAndIsIdempotent(t *testing.T) {
-	db := testdb.New(t, nil)
+	db := testutil.NewDB(t, nil)
 	ctx := context.Background()
 
 	for i := range 2 {
@@ -36,7 +36,7 @@ func TestMigrate_CreatesSchemaAndIsIdempotent(t *testing.T) {
 
 func TestMigratePreservesExistingImport(t *testing.T) {
 	ctx := t.Context()
-	db := testdb.New(t, nil)
+	db := testutil.NewDB(t, nil)
 	initial, err := os.ReadFile("migrations/001_init.sql")
 	if err != nil {
 		t.Fatal(err)

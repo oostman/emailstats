@@ -1,6 +1,6 @@
-// Package testdb gives tests an isolated Postgres schema.
+// Package testutil holds test helpers shared across packages: isolated Postgres schemas and small email archives.
 // Tests needing a database are skipped unless TEST_DATABASE_URL is set, e.g. postgres://postgres:test@localhost:5432/emailstats.
-package testdb
+package testutil
 
 import (
 	"context"
@@ -14,9 +14,9 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" driver
 )
 
-// URL creates a fresh schema and returns a connection URL whose search_path points at it, for tests opening their own connection.
+// DatabaseURL creates a fresh schema and returns a connection URL whose search_path points at it, for tests opening their own connection.
 // The schema is dropped when the test ends, after cleanups registered later have run.
-func URL(t *testing.T) string {
+func DatabaseURL(t *testing.T) string {
 	t.Helper()
 	base := lookupURL(t)
 	ctx := context.Background()
@@ -46,10 +46,10 @@ func URL(t *testing.T) string {
 	return u.String()
 }
 
-// New creates a fresh schema, opens a pool whose search_path points at it, and applies migrate.
-func New(t *testing.T, migrate func(context.Context, *sql.DB) error) *sql.DB {
+// NewDB creates a fresh schema, opens a pool whose search_path points at it, and applies migrate.
+func NewDB(t *testing.T, migrate func(context.Context, *sql.DB) error) *sql.DB {
 	t.Helper()
-	db, err := sql.Open("pgx", URL(t))
+	db, err := sql.Open("pgx", DatabaseURL(t))
 	if err != nil {
 		t.Fatal(err)
 	}

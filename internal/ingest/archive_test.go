@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/oostman/emailstats/internal/testarchive"
+	"github.com/oostman/emailstats/internal/testutil"
 )
 
 func countFiles(ctx context.Context, src Source) (int64, error) {
@@ -28,22 +28,22 @@ func countFiles(ctx context.Context, src Source) (int64, error) {
 func TestCountFiles(t *testing.T) {
 	tests := []struct {
 		name  string
-		files []testarchive.File
+		files []testutil.File
 		want  int64
 	}{
 		{"empty archive", nil, 0},
-		{"only directories", []testarchive.File{testarchive.F("maildir/", ""), testarchive.F("maildir/a/", "")}, 0},
-		{"files and directories", []testarchive.File{
-			testarchive.F("maildir/", ""),
-			testarchive.F("maildir/a/", ""),
-			testarchive.F("maildir/a/inbox/1.", "x"),
-			testarchive.F("maildir/a/inbox/2.", "y"),
-			testarchive.F("maildir/b/sent/1.", ""),
+		{"only directories", []testutil.File{testutil.F("maildir/", ""), testutil.F("maildir/a/", "")}, 0},
+		{"files and directories", []testutil.File{
+			testutil.F("maildir/", ""),
+			testutil.F("maildir/a/", ""),
+			testutil.F("maildir/a/inbox/1.", "x"),
+			testutil.F("maildir/a/inbox/2.", "y"),
+			testutil.F("maildir/b/sent/1.", ""),
 		}, 3},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			src := FileSource{Path: testarchive.Write(t, tt.files...)}
+			src := FileSource{Path: testutil.WriteArchive(t, tt.files...)}
 			got, err := countFiles(t.Context(), src)
 			if err != nil {
 				t.Fatalf("CountFiles() error = %v", err)
@@ -66,9 +66,9 @@ func TestCountFiles_Errors(t *testing.T) {
 	}{
 		{"missing file", FileSource{Path: filepath.Join(t.TempDir(), "nope.tar.gz")}},
 		{"not a gzip stream", FileSource{Path: notGzip}},
-		{"absolute member path", FileSource{Path: testarchive.Write(t, testarchive.F("/message", "email"))}},
-		{"member escapes archive root", FileSource{Path: testarchive.Write(t, testarchive.F("mail/../../message", "email"))}},
-		{"member named dot", FileSource{Path: testarchive.Write(t, testarchive.F(".", "email"))}},
+		{"absolute member path", FileSource{Path: testutil.WriteArchive(t, testutil.F("/message", "email"))}},
+		{"member escapes archive root", FileSource{Path: testutil.WriteArchive(t, testutil.F("mail/../../message", "email"))}},
+		{"member named dot", FileSource{Path: testutil.WriteArchive(t, testutil.F(".", "email"))}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -80,7 +80,7 @@ func TestCountFiles_Errors(t *testing.T) {
 }
 
 func TestCountFiles_RejectsCorruptGzipTrailer(t *testing.T) {
-	src := FileSource{Path: testarchive.Write(t, testarchive.F("maildir/a/inbox/1.", "x"))}
+	src := FileSource{Path: testutil.WriteArchive(t, testutil.F("maildir/a/inbox/1.", "x"))}
 	data, err := os.ReadFile(src.Path)
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +96,7 @@ func TestCountFiles_RejectsCorruptGzipTrailer(t *testing.T) {
 }
 
 func TestCountFiles_StopsWhenContextCanceled(t *testing.T) {
-	src := FileSource{Path: testarchive.Write(t, testarchive.F("maildir/a/inbox/1.", "x"))}
+	src := FileSource{Path: testutil.WriteArchive(t, testutil.F("maildir/a/inbox/1.", "x"))}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err := countFiles(ctx, src); !errors.Is(err, context.Canceled) {
@@ -149,7 +149,7 @@ func TestCountFiles_EnforcesEmailSizeLimit(t *testing.T) {
 }
 
 func TestCountAndHashArchive_HashesTheCompressedArchive(t *testing.T) {
-	path := testarchive.Write(t, testarchive.F("maildir/a/inbox/1.", "x"), testarchive.F("maildir/a/inbox/2.", "y"))
+	path := testutil.WriteArchive(t, testutil.F("maildir/a/inbox/1.", "x"), testutil.F("maildir/a/inbox/2.", "y"))
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

@@ -10,13 +10,12 @@ import (
 
 	"github.com/oostman/emailstats/internal/ingest"
 	"github.com/oostman/emailstats/internal/store"
-	"github.com/oostman/emailstats/internal/testarchive"
-	"github.com/oostman/emailstats/internal/testdb"
+	"github.com/oostman/emailstats/internal/testutil"
 )
 
 func TestProcess_DeduplicatesAcrossFolders(t *testing.T) {
 	ctx := context.Background()
-	db := testdb.New(t, store.Migrate)
+	db := testutil.NewDB(t, store.Migrate)
 	s := store.New(db)
 	srcID, err := s.EnsureSource(ctx, "file:///test")
 	if err != nil {
@@ -28,13 +27,13 @@ func TestProcess_DeduplicatesAcrossFolders(t *testing.T) {
 	}
 
 	src := writeArchive(t,
-		testarchive.F("maildir/", ""),
-		testarchive.F("maildir/kay/", ""),
-		testarchive.F("maildir/kay/inbox/1.", testarchive.Email("1", `\kay\Inbox`, "Kay.Mann@enron.com", "Contract", "Please sign.\r\n")),
-		testarchive.F("maildir/kay/all_documents/9.", testarchive.Email("2", `\kay\All documents`, "kay.mann@enron.com", "Contract", "Please sign.  \r\n\r\n")),
-		testarchive.F("maildir/vince/inbox/1.", testarchive.Email("3", `\vince\Inbox`, "kay.mann@enron.com", "Contract", "Please sign.\r\n")),
-		testarchive.F("maildir/vince/inbox/2.", testarchive.Email("4", `\vince\Inbox`, "vince@enron.com", "Hello", "Different email.\r\n")),
-		testarchive.F("maildir/vince/inbox/3.", "this is not an email"),
+		testutil.F("maildir/", ""),
+		testutil.F("maildir/kay/", ""),
+		testutil.F("maildir/kay/inbox/1.", testutil.Email("1", `\kay\Inbox`, "Kay.Mann@enron.com", "Contract", "Please sign.\r\n")),
+		testutil.F("maildir/kay/all_documents/9.", testutil.Email("2", `\kay\All documents`, "kay.mann@enron.com", "Contract", "Please sign.  \r\n\r\n")),
+		testutil.F("maildir/vince/inbox/1.", testutil.Email("3", `\vince\Inbox`, "kay.mann@enron.com", "Contract", "Please sign.\r\n")),
+		testutil.F("maildir/vince/inbox/2.", testutil.Email("4", `\vince\Inbox`, "vince@enron.com", "Hello", "Different email.\r\n")),
+		testutil.F("maildir/vince/inbox/3.", "this is not an email"),
 	)
 
 	// OnBatch runs on the goroutine that called Process, so appending needs no lock.
@@ -84,9 +83,9 @@ func (f failingWriter) InsertBatch(context.Context, int64, int64, []store.Item, 
 
 func TestProcess_Errors(t *testing.T) {
 	boom := errors.New("database down")
-	var many []testarchive.File
+	var many []testutil.File
 	for i := range 200 {
-		many = append(many, testarchive.F(fmt.Sprintf("maildir/a/inbox/%d.", i), testarchive.Email(fmt.Sprint(i), "f", "a@enron.com", fmt.Sprint("S", i), "b")))
+		many = append(many, testutil.F(fmt.Sprintf("maildir/a/inbox/%d.", i), testutil.Email(fmt.Sprint(i), "f", "a@enron.com", fmt.Sprint("S", i), "b")))
 	}
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -119,9 +118,9 @@ func TestProcess_Errors(t *testing.T) {
 	}
 }
 
-func writeArchive(t *testing.T, files ...testarchive.File) ingest.FileSource {
+func writeArchive(t *testing.T, files ...testutil.File) ingest.FileSource {
 	t.Helper()
-	return ingest.FileSource{Path: testarchive.Write(t, files...)}
+	return ingest.FileSource{Path: testutil.WriteArchive(t, files...)}
 }
 
 func processFile(ctx context.Context, src ingest.Source, writer ingest.BatchWriter, runID, srcID int64, options ingest.Options) error {

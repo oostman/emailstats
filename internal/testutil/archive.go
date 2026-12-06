@@ -1,5 +1,4 @@
-// Package testarchive builds small email archives for tests.
-package testarchive
+package testutil
 
 import (
 	"archive/tar"
@@ -17,8 +16,8 @@ type File struct{ Name, Content string }
 // F returns a File. It exists so callers do not need unkeyed struct literals.
 func F(name, content string) File { return File{Name: name, Content: content} }
 
-// Write builds a .tar.gz in a temp dir and returns its path.
-func Write(t *testing.T, files ...File) string {
+// WriteArchive builds a .tar.gz in a temp dir and returns its path.
+func WriteArchive(t *testing.T, files ...File) string {
 	t.Helper()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)

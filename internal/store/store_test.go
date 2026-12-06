@@ -10,12 +10,12 @@ import (
 	"time"
 
 	"github.com/oostman/emailstats/internal/store"
-	"github.com/oostman/emailstats/internal/testdb"
+	"github.com/oostman/emailstats/internal/testutil"
 )
 
 func newStore(t *testing.T) (*store.Store, int64) {
 	t.Helper()
-	db := testdb.New(t, store.Migrate)
+	db := testutil.NewDB(t, store.Migrate)
 	s := store.New(db)
 	srcID, err := s.EnsureSource(context.Background(), "file:///data/enron.tar.gz")
 	if err != nil {
@@ -247,7 +247,7 @@ func finishWithEmail(t *testing.T, s *store.Store, src int64) {
 
 func TestStartRun_TakesOverStaleRun(t *testing.T) {
 	ctx := context.Background()
-	db := testdb.New(t, store.Migrate)
+	db := testutil.NewDB(t, store.Migrate)
 	s := store.New(db)
 	src, err := s.EnsureSource(ctx, "file:///archive.tar.gz")
 	if err != nil {
@@ -418,7 +418,7 @@ func TestTopSenders_OrderAndLimit(t *testing.T) {
 
 func TestHeartbeat_RefusesAnExpiredLease(t *testing.T) {
 	ctx := t.Context()
-	db := testdb.New(t, store.Migrate)
+	db := testutil.NewDB(t, store.Migrate)
 	s := store.New(db)
 	src, err := s.EnsureSource(ctx, "file:///archive.tar.gz")
 	if err != nil {

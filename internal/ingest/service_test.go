@@ -12,8 +12,7 @@ import (
 
 	"github.com/oostman/emailstats/internal/ingest"
 	"github.com/oostman/emailstats/internal/store"
-	"github.com/oostman/emailstats/internal/testarchive"
-	"github.com/oostman/emailstats/internal/testdb"
+	"github.com/oostman/emailstats/internal/testutil"
 )
 
 var quietLog = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -27,7 +26,7 @@ func newService(t *testing.T, src ingest.Source) (svc *ingest.Service, interrupt
 // newServiceWith is newService with a logger and the meter and tracer from set.
 func newServiceWith(t *testing.T, src ingest.Source, log *slog.Logger, set ingest.Settings) (svc *ingest.Service, interrupt func()) {
 	t.Helper()
-	db := testdb.New(t, store.Migrate)
+	db := testutil.NewDB(t, store.Migrate)
 	ctx, cancel := context.WithCancel(context.Background())
 	svc, err := ingest.NewService(ctx, store.New(db), src, ingest.Settings{
 		Workers:           2,
@@ -64,11 +63,11 @@ func waitForState(t *testing.T, svc *ingest.Service, want string) ingest.Status 
 
 func sampleArchive(t *testing.T) ingest.FileSource {
 	return writeArchive(t,
-		testarchive.F("maildir/kay/inbox/1.", testarchive.Email("1", "a", "kay@enron.com", "Contract", "Please sign.\r\n")),
-		testarchive.F("maildir/kay/all_documents/1.", testarchive.Email("2", "b", "kay@enron.com", "Contract", "Please sign.\r\n")),
-		testarchive.F("maildir/vince/inbox/1.", testarchive.Email("3", "c", "vince@enron.com", "Hello", "Hi.\r\n")),
-		testarchive.F("maildir/vince/inbox/2.", testarchive.Email("4", "c", "vince@enron.com", "Hello again", "Hi.\r\n")),
-		testarchive.F("maildir/vince/inbox/3.", testarchive.Email("5", "c", "vince@enron.com", "Third", "Hi.\r\n")),
+		testutil.F("maildir/kay/inbox/1.", testutil.Email("1", "a", "kay@enron.com", "Contract", "Please sign.\r\n")),
+		testutil.F("maildir/kay/all_documents/1.", testutil.Email("2", "b", "kay@enron.com", "Contract", "Please sign.\r\n")),
+		testutil.F("maildir/vince/inbox/1.", testutil.Email("3", "c", "vince@enron.com", "Hello", "Hi.\r\n")),
+		testutil.F("maildir/vince/inbox/2.", testutil.Email("4", "c", "vince@enron.com", "Hello again", "Hi.\r\n")),
+		testutil.F("maildir/vince/inbox/3.", testutil.Email("5", "c", "vince@enron.com", "Third", "Hi.\r\n")),
 	)
 }
 

@@ -13,8 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oostman/emailstats/internal/testarchive"
-	"github.com/oostman/emailstats/internal/testdb"
+	"github.com/oostman/emailstats/internal/testutil"
 )
 
 // client does not keep connections alive. The Go client may dial a spare connection and leave it unused,
@@ -36,7 +35,7 @@ func startApp(t *testing.T, archivePath string) (baseURL, databaseURL string) {
 	_ = l.Close()
 
 	t.Setenv("OTEL_SDK_DISABLED", "true")
-	databaseURL = testdb.URL(t)
+	databaseURL = testutil.DatabaseURL(t)
 	env := map[string]string{
 		"DATABASE_URL":       databaseURL,
 		"EMAIL_DATASET_PATH": archivePath,
@@ -211,13 +210,13 @@ func waitForEnd(t *testing.T, base string) statusResponse {
 }
 
 func sampleArchivePath(t *testing.T) string {
-	return testarchive.Write(t,
-		testarchive.F("maildir/", ""),
-		testarchive.F("maildir/kay/inbox/1.", testarchive.Email("1", "a", "kay@example.com", "Contract", "Please sign.\r\n")),
-		testarchive.F("maildir/kay/all_documents/1.", testarchive.Email("2", "b", "kay@example.com", "Contract", "Please sign.\r\n")),
-		testarchive.F("maildir/vince/inbox/1.", testarchive.Email("3", "c", "vince@example.com", "Hello", "Hi.\r\n")),
-		testarchive.F("maildir/vince/inbox/2.", testarchive.Email("4", "c", "vince@example.com", "Hello again", "Hi.\r\n")),
-		testarchive.F("maildir/vince/inbox/3.", testarchive.Email("5", "c", "vince@example.com", "Third", "Hi.\r\n")),
+	return testutil.WriteArchive(t,
+		testutil.F("maildir/", ""),
+		testutil.F("maildir/kay/inbox/1.", testutil.Email("1", "a", "kay@example.com", "Contract", "Please sign.\r\n")),
+		testutil.F("maildir/kay/all_documents/1.", testutil.Email("2", "b", "kay@example.com", "Contract", "Please sign.\r\n")),
+		testutil.F("maildir/vince/inbox/1.", testutil.Email("3", "c", "vince@example.com", "Hello", "Hi.\r\n")),
+		testutil.F("maildir/vince/inbox/2.", testutil.Email("4", "c", "vince@example.com", "Hello again", "Hi.\r\n")),
+		testutil.F("maildir/vince/inbox/3.", testutil.Email("5", "c", "vince@example.com", "Third", "Hi.\r\n")),
 	)
 }
 

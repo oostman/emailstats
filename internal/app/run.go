@@ -1,3 +1,4 @@
+// Package app wires up and runs the emailstats service and its reset-db command.
 package app
 
 import (
@@ -18,9 +19,9 @@ import (
 	"github.com/oostman/emailstats/internal/telemetry"
 )
 
-// run starts the service and blocks until ctx is canceled or a termination signal arrives; OS inputs are parameters for tests.
+// Run starts the service and blocks until ctx is canceled or a termination signal arrives; OS inputs are parameters for tests.
 // Cleanup is deferred in reverse order: HTTP drains, a running ingestion records its interruption, the database closes, telemetry flushes.
-func run(ctx context.Context, getenv func(string) string, logOut io.Writer) error {
+func Run(ctx context.Context, getenv func(string) string, logOut io.Writer) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	// Canceling ctx interrupts a running ingestion, whether we stop because of a signal or a server error.

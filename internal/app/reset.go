@@ -10,7 +10,8 @@ import (
 	"github.com/oostman/emailstats/internal/store"
 )
 
-func resetDatabase(ctx context.Context, databaseURL string, out io.Writer) error {
+// ResetDatabase clears imported emails, sender counts and run history; it refuses to run while an ingestion is active.
+func ResetDatabase(ctx context.Context, databaseURL string, out io.Writer) error {
 	if databaseURL == "" {
 		return errors.New("DATABASE_URL is required")
 	}

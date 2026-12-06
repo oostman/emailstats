@@ -54,7 +54,7 @@ Concurrency and run admission are enforced in Postgres (`StartRun`):
 
 ## Lifecycle & graceful shutdown
 
-`main` delegates via `app.Command` to `run(ctx, getenv, logOut)` in `internal/app/run.go`, which cleans up resources with `defer` in reverse order of setup.
+`main` delegates to `app.Run(ctx, getenv, logOut)` in `internal/app/run.go`, which cleans up resources with `defer` in reverse order of setup.
 
 On `SIGINT` or `SIGTERM`:
 1. The context cancels, interrupting any active ingestion.

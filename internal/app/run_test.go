@@ -50,7 +50,7 @@ func startApp(t *testing.T, archivePath string) (baseURL, databaseURL string) {
 	var runErr error
 	finished := make(chan struct{})
 	go func() {
-		runErr = run(ctx, getenvFrom(env), io.Discard)
+		runErr = Run(ctx, getenvFrom(env), io.Discard)
 		close(finished)
 	}()
 	t.Cleanup(func() {
@@ -58,10 +58,10 @@ func startApp(t *testing.T, archivePath string) (baseURL, databaseURL string) {
 		select {
 		case <-finished:
 			if runErr != nil {
-				t.Errorf("run() error = %v, want nil after shutdown", runErr)
+				t.Errorf("Run() error = %v, want nil after shutdown", runErr)
 			}
 		case <-time.After(15 * time.Second):
-			t.Error("run() did not return after its context was canceled")
+			t.Error("Run() did not return after its context was canceled")
 		}
 	})
 
@@ -70,7 +70,7 @@ func startApp(t *testing.T, archivePath string) (baseURL, databaseURL string) {
 	for {
 		select {
 		case <-finished:
-			t.Fatalf("run() exited during startup: %v", runErr)
+			t.Fatalf("Run() exited during startup: %v", runErr)
 		default:
 		}
 		if resp, err := client.Get(base + "/readyz"); err == nil {
@@ -268,7 +268,7 @@ func TestEndToEnd_Ingestion(t *testing.T) {
 			t.Errorf("POST /start after finish = %d %s, want 409 mentioning reset-db", code, body)
 		}
 
-		if err := resetDatabase(t.Context(), databaseURL, io.Discard); err != nil {
+		if err := ResetDatabase(t.Context(), databaseURL, io.Discard); err != nil {
 			t.Fatal(err)
 		}
 		if st := getStatus(t, base); st.State != "idle" || st.UniqueEmails != 0 {
@@ -310,9 +310,9 @@ func TestEndToEnd_FailedIngestionDoesNotLeakDetails(t *testing.T) {
 }
 
 func TestRun_ReportsConfigurationErrors(t *testing.T) {
-	err := run(context.Background(), getenvFrom(map[string]string{}), io.Discard)
+	err := Run(context.Background(), getenvFrom(map[string]string{}), io.Discard)
 
 	if err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
-		t.Errorf("run() error = %v, want it to mention DATABASE_URL", err)
+		t.Errorf("Run() error = %v, want it to mention DATABASE_URL", err)
 	}
 }

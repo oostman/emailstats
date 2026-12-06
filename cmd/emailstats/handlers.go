@@ -18,11 +18,6 @@ const topSendersLimit = 10
 // handleStart begins an ingestion. Resetting previously imported data is an offline command.
 func handleStart(log *slog.Logger, svc *ingest.Service) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Has("force") {
-			encodeError(w, http.StatusBadRequest, "force is no longer supported; use make reset-db")
-			return
-		}
-
 		runID, err := svc.Start(r.Context())
 		switch {
 		case err == nil:

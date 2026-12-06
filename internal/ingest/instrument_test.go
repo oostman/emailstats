@@ -3,11 +3,9 @@ package ingest_test
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/oostman/emailstats/internal/ingest"
 	"github.com/oostman/emailstats/internal/store"
-	"github.com/oostman/emailstats/internal/testdb"
 	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -70,17 +68,10 @@ func TestService_EmitsMetricsAndSpans(t *testing.T) {
 	recorder := tracetest.NewSpanRecorder()
 	tracerProvider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
 
-	db := testdb.New(t, store.Migrate)
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	svc, err := ingest.NewService(runCtx, store.New(db), sampleArchive(t), ingest.Settings{
-		Workers: 2, BatchSize: 2, HeartbeatInterval: 50 * time.Millisecond, StaleAfter: 5 * time.Second,
+	svc, _ := newServiceWith(t, sampleArchive(t), quietLog, ingest.Settings{
 		Meter:  meterProvider.Meter("test"),
 		Tracer: tracerProvider.Tracer("test"),
-	}, quietLog)
-	if err != nil {
-		t.Fatal(err)
-	}
+	})
 	if _, err := svc.Start(ctx); err != nil {
 		t.Fatal(err)
 	}

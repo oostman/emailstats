@@ -160,7 +160,6 @@ func TestEndToEnd_Ingestion(t *testing.T) {
 			{"readiness", "GET", "/readyz", 200, `"ready"`},
 			{"status is idle", "GET", "/status", 200, `"state":"idle","finished":false`},
 			{"no top senders yet", "GET", "/top-senders", 200, `[]`},
-			{"start with removed force parameter", "POST", "/start?force=maybe", 400, "make reset-db"},
 			{"start with GET", "GET", "/start", 405, ""},
 			{"unknown path", "GET", "/nope", 404, ""},
 		}
@@ -200,9 +199,6 @@ func TestEndToEnd_Ingestion(t *testing.T) {
 			t.Errorf("POST /start after finish = %d %s, want 409 mentioning reset-db", code, body)
 		}
 
-		if code, body := call(t, http.MethodPost, base+"/start?force=true"); code != http.StatusBadRequest {
-			t.Fatalf("POST /start?force=true = %d %s, want 400", code, body)
-		}
 		if err := resetDatabase(t.Context(), databaseURL, io.Discard); err != nil {
 			t.Fatal(err)
 		}

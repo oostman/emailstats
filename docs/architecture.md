@@ -15,7 +15,7 @@ The HTTP API is stateless and reads directly from Postgres. `POST /start` acquir
 ## Input contract
 
 - **Format**: a `.tar.gz` archive containing one raw RFC 822 email per regular file, in any directory layout.
-- **Safety bounds**: member paths must be archive-relative, and individual files are capped at 32 MiB.
+- **Safety bounds**: archives with absolute, `..` or otherwise malformed file names are rejected, and each file is capped at 32 MiB.
 - **Two passes**: the archive must be a seekable local file. Pass 1 counts regular files (so `GET /status` can report `total_files`); pass 2 streams and ingests the emails. Keep the archive unchanged for the duration of a run.
 - **Resume guard**: if committed emails already exist when retrying a failed run, the retry must read the same dataset path; otherwise `POST /start` returns `409`. Switching datasets requires `reset-db` first.
 

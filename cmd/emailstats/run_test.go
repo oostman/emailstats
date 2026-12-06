@@ -13,8 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/oostman/emailstats/internal/ingest"
-	"github.com/oostman/emailstats/internal/store"
 	"github.com/oostman/emailstats/internal/testarchive"
 	"github.com/oostman/emailstats/internal/testdb"
 )
@@ -107,32 +105,108 @@ func call(t *testing.T, method, url string) (status int, body string) {
 	return resp.StatusCode, string(b)
 }
 
-func getStatus(t *testing.T, base string) ingest.Status {
+// statusResponse is the documented GET /status contract. It is declared here rather than reusing
+// the production type, so renaming, removing or adding a field fails the tests.
+type statusResponse struct {
+	RunID          int64      `json:"run_id"`
+	State          string     `json:"state"`
+	Finished       bool       `json:"finished"`
+	FilesProcessed int64      `json:"files_processed"`
+	TotalFiles     *int64     `json:"total_files"`
+	UniqueEmails   int64      `json:"unique_emails"`
+	Skipped        int64      `json:"skipped"`
+	StartedAt      *time.Time `json:"started_at"`
+	FinishedAt     *time.Time `json:"finished_at"`
+	Error          string     `json:"error"`
+}
+
+// senderCount is one entry of the documented GET /top-senders contract.
+type senderCount struct {
+	Sender string `json:"sender"`
+	Emails int64  `json:"emails"`
+}
+
+// decodeStrict decodes body into v and rejects fields that v does not declare.
+func decodeStrict(t *testing.T, body string, v any) {
+	t.Helper()
+	dec := json.NewDecoder(strings.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		t.Fatalf("decode %q: %v", body, err)
+	}
+}
+
+// requireKeys fails the test if the JSON object body lacks any of keys. Strict decoding alone
+// cannot notice a field that disappeared, because it decodes to its zero value.
+func requireKeys(t *testing.T, body string, keys ...string) {
+	t.Helper()
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body), &fields); err != nil {
+		t.Fatalf("decode %q: %v", body, err)
+	}
+	for _, key := range keys {
+		if _, ok := fields[key]; !ok {
+			t.Errorf("response %s lacks the documented field %q", body, key)
+		}
+	}
+}
+
+func getStatus(t *testing.T, base string) statusResponse {
 	t.Helper()
 	code, body := call(t, http.MethodGet, base+"/status")
 	if code != http.StatusOK {
 		t.Fatalf("GET /status = %d %s", code, body)
 	}
-	var st ingest.Status
-	if err := json.Unmarshal([]byte(body), &st); err != nil {
-		t.Fatalf("decode status %q: %v", body, err)
-	}
+	requireKeys(t, body, "state", "finished", "files_processed", "total_files", "unique_emails", "skipped")
+	var st statusResponse
+	decodeStrict(t, body, &st)
 	return st
 }
 
-// waitForEnd polls /status until the ingestion finished or failed.
-func waitForEnd(t *testing.T, base string) ingest.Status {
+func getTopSenders(t *testing.T, base string) []senderCount {
+	t.Helper()
+	code, body := call(t, http.MethodGet, base+"/top-senders")
+	if code != http.StatusOK {
+		t.Fatalf("GET /top-senders = %d %s", code, body)
+	}
+	var entries []map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body), &entries); err != nil {
+		t.Fatalf("decode %q: %v", body, err)
+	}
+	for _, entry := range entries {
+		for _, key := range []string{"sender", "emails"} {
+			if _, ok := entry[key]; !ok {
+				t.Errorf("top sender entry %v lacks the documented field %q", entry, key)
+			}
+		}
+	}
+	var top []senderCount
+	decodeStrict(t, body, &top)
+	return top
+}
+
+// waitForEnd polls /status until the ingestion finished or failed. While it polls it checks that
+// progress never goes backwards and never passes the file total.
+func waitForEnd(t *testing.T, base string) statusResponse {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
+	var prev statusResponse
 	for {
 		st := getStatus(t, base)
-		if st.State == store.StateFinished || st.State == store.StateFailed {
+		if st.RunID == prev.RunID && st.FilesProcessed < prev.FilesProcessed {
+			t.Errorf("files_processed went from %d to %d", prev.FilesProcessed, st.FilesProcessed)
+		}
+		if st.TotalFiles != nil && st.FilesProcessed > *st.TotalFiles {
+			t.Errorf("files_processed %d exceeds total_files %d", st.FilesProcessed, *st.TotalFiles)
+		}
+		if st.State == "finished" || st.State == "failed" {
 			return st
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("ingestion still %q after 15s", st.State)
 		}
-		time.Sleep(25 * time.Millisecond)
+		prev = st
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -183,12 +257,8 @@ func TestEndToEnd_Ingestion(t *testing.T) {
 		if !st.Finished || st.FilesProcessed != 5 || st.TotalFiles == nil || *st.TotalFiles != 5 || st.UniqueEmails != 4 {
 			t.Errorf("status = %+v, want finished, 5 of 5 files, 4 unique emails", st)
 		}
-		_, body := call(t, http.MethodGet, base+"/top-senders")
-		var top []store.SenderCount
-		if err := json.Unmarshal([]byte(body), &top); err != nil {
-			t.Fatalf("decode %q: %v", body, err)
-		}
-		want := []store.SenderCount{{Sender: "vince@example.com", Emails: 3}, {Sender: "kay@example.com", Emails: 1}}
+		top := getTopSenders(t, base)
+		want := []senderCount{{Sender: "vince@example.com", Emails: 3}, {Sender: "kay@example.com", Emails: 1}}
 		if !reflect.DeepEqual(top, want) {
 			t.Errorf("top senders = %v, want %v", top, want)
 		}
@@ -231,7 +301,7 @@ func TestEndToEnd_FailedIngestionDoesNotLeakDetails(t *testing.T) {
 
 	st := waitForEnd(t, base)
 
-	if st.State != store.StateFailed || st.Finished {
+	if st.State != "failed" || st.Finished {
 		t.Errorf("status = %+v, want failed", st)
 	}
 	_, body := call(t, http.MethodGet, base+"/status")

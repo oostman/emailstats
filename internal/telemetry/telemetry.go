@@ -1,8 +1,5 @@
 // Package telemetry exports OpenTelemetry metrics, traces and logs over OTLP/HTTP.
-//
-// It is configured with the standard OpenTelemetry environment variables, for example
-// OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_SERVICE_NAME and OTEL_METRIC_EXPORT_INTERVAL.
-// Without an endpoint it does nothing, so the service runs fine without a collector.
+// It uses the standard OTEL_* environment variables and does nothing without an endpoint, so no collector is required.
 package telemetry
 
 import (
@@ -49,9 +46,8 @@ func Enabled() bool {
 	return false
 }
 
-// Setup installs the global OpenTelemetry providers when OTLP export is configured and returns a
-// function that flushes and shuts them down. Without configuration it does nothing and the returned
-// function is a no-op.
+// Setup installs the global OpenTelemetry providers when OTLP export is configured and returns a flush-and-shutdown
+// function. Without configuration it does nothing and the returned function is a no-op.
 func Setup(ctx context.Context) (shutdown func(context.Context) error, err error) {
 	if !Enabled() {
 		return func(context.Context) error { return nil }, nil
@@ -98,9 +94,8 @@ func Setup(ctx context.Context) (shutdown func(context.Context) error, err error
 	}, nil
 }
 
-// LogHandler also sends records to the OpenTelemetry log pipeline when export is enabled, so logs
-// reach the same backend as metrics and traces. Records logged with a span context carry its trace ID.
-// Both outputs apply level. Without export configured it returns base unchanged.
+// LogHandler also sends records to the OpenTelemetry log pipeline when export is enabled; records logged with a span context carry its trace ID.
+// Both outputs apply level; without export it returns base unchanged.
 func LogHandler(base slog.Handler, level slog.Leveler) slog.Handler {
 	if !Enabled() {
 		return base

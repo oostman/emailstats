@@ -44,13 +44,8 @@ type parsed struct {
 	ok   bool
 }
 
-// Process streams the archive through parse workers into batched writes:
-//
-//	archive reader -> workers (parse and hash) -> batcher (one transaction per batch)
-//
-// The channels are bounded, so a slow database slows the reader instead of growing memory.
-// The first error from any stage cancels the others and is returned. Re-running over
-// the same archive is safe because the writer skips emails it already stored.
+// Process streams the archive through bounded stages: reader -> parse/hash workers -> batcher (one transaction per batch).
+// A slow database slows the reader, the first error cancels all stages, and re-running is safe as stored emails are skipped.
 func Process(ctx context.Context, raw io.ReadCloser, w BatchWriter, runID, sourceID int64, opt Options) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	stopClose := context.AfterFunc(ctx, func() { _ = raw.Close() })

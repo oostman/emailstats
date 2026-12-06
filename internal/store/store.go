@@ -319,10 +319,8 @@ WITH input AS (
 )
 SELECT count(*) FROM ins`
 
-// InsertBatch stores the items that are new, counts them per sender and advances the run's progress,
-// all in one transaction. Emails already stored (same hash) are skipped, so retries never double count.
-// files is the number of archive files the batch covers and skipped how many of them were unusable.
-// It returns the number of newly stored emails, or ErrRunLost, in which case nothing is written.
+// InsertBatch stores new items, counts them per sender and advances progress in one transaction; known hashes are skipped.
+// files is how many archive files the batch covers and skipped how many were unusable. It returns the new email count, or ErrRunLost with nothing written.
 func (s *Store) InsertBatch(ctx context.Context, runID, sourceID int64, items []Item, files, skipped int) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

@@ -1,7 +1,5 @@
 // Package testdb gives tests an isolated Postgres schema.
-//
-// Tests that need a database are skipped unless TEST_DATABASE_URL is set,
-// for example postgres://postgres:test@localhost:5432/emailstats?sslmode=disable.
+// Tests needing a database are skipped unless TEST_DATABASE_URL is set, e.g. postgres://postgres:test@localhost:5432/emailstats.
 package testdb
 
 import (
@@ -16,8 +14,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" driver
 )
 
-// URL creates a fresh schema and returns a connection URL whose search_path points at it,
-// for tests that open their own connection, such as ones running the whole program.
+// URL creates a fresh schema and returns a connection URL whose search_path points at it, for tests opening their own connection.
 // The schema is dropped when the test ends, after cleanups registered later have run.
 func URL(t *testing.T) string {
 	t.Helper()

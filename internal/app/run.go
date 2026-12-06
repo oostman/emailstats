@@ -18,12 +18,8 @@ import (
 	"github.com/oostman/emailstats/internal/telemetry"
 )
 
-// run starts the service and blocks until ctx is canceled or a termination signal arrives.
-// Everything it needs from the operating system is passed in, so tests can run the whole
-// program with their own environment and log output.
-//
-// Cleanup is deferred in reverse order of setup: when the HTTP server has drained, a running
-// ingestion records that it was interrupted, then the database closes, and telemetry is flushed last.
+// run starts the service and blocks until ctx is canceled or a termination signal arrives; OS inputs are parameters for tests.
+// Cleanup is deferred in reverse order: HTTP drains, a running ingestion records its interruption, the database closes, telemetry flushes.
 func run(ctx context.Context, getenv func(string) string, logOut io.Writer) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()

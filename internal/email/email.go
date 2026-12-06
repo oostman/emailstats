@@ -26,12 +26,8 @@ type Email struct {
 	Subject string
 }
 
-// Parse extracts the identity fields from a raw message.
-//
-// Copies of the same email differ in line endings, trailing whitespace and
-// quoted-printable encoding, so the body is cleaned before hashing. Headers
-// that are rewritten per mailbox (Message-ID, X-Folder, X-To, ...) are not
-// part of the hash.
+// Parse extracts the identity fields from a raw message, cleaning the body before hashing.
+// Copies differ in line endings, whitespace and quoted-printable encoding, and per-mailbox headers (Message-ID, X-Folder, ...) are not hashed.
 func Parse(raw []byte) (Email, error) {
 	text := bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
 	headerBlock, body, _ := bytes.Cut(text, []byte("\n\n"))

@@ -42,7 +42,7 @@ Override `DATASET_PATH` if the archive lives elsewhere (it must be readable by t
 |---|---|
 | `POST /start` | Start ingestion. Returns `202` on acceptance; `409` if already running or finished. |
 | `GET /status` | Current state (`idle`, `running`, `finished`, `failed`), progress (`files_processed` / `total_files`), `unique_emails`, and `skipped`. |
-| `GET /top-senders` | Top 10 senders by unique sent emails. |
+| `GET /top-senders` | Top 10 senders by unique sent emails, as of the last finished ingestion. |
 | `GET /healthz`, `GET /readyz` | Liveness and readiness (database reachable). |
 
 ## Reset & retry

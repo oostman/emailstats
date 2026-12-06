@@ -22,8 +22,12 @@ This also clarified the status fields:
 ## 2. Key design decisions
 
 ### External SQL database (Postgres) as the single source of truth
-- **Decision**: Keep app instances stateless and store all state in Postgres—emails, deduplication (`emails.hash` primary key), pre-aggregated `sender_counts`, and run coordination.
-- **Why**: Because the assignment calls for a **cloud-native** service, keeping state in memory or on local disk (e.g. SQLite) would prevent scaling out to multiple replicas and lose state on container restarts. An external SQL database keeps every replica stateless and ready to scale horizontally, while putting `INSERT ... ON CONFLICT DO NOTHING` and `sender_counts` updates in one transaction guarantees idempotency on retries without a separate coordinator.
+- **Decision**: Keep app instances stateless and store all state in Postgres—emails, deduplication (`emails.hash` primary key), the derived `sender_counts` view, and run coordination.
+- **Why**: Because the assignment calls for a **cloud-native** service, keeping state in memory or on local disk (e.g. SQLite) would prevent scaling out to multiple replicas and lose state on container restarts. An external SQL database keeps every replica stateless and ready to scale horizontally, while putting `INSERT ... ON CONFLICT DO NOTHING` and the run's progress counters in one transaction guarantees idempotency on retries without a separate coordinator.
+
+### Top senders as a materialized view
+- **Decision**: `sender_counts` is a Postgres materialized view over `emails`, refreshed when a run finishes and on `reset-db`, instead of a table the application increments.
+- **Why**: A hand-maintained aggregate drifts as soon as anything changes `emails` outside the ingest path. A derived view can always be recomputed, and the refresh takes about 80 ms for 254k emails. The trade-off is that `GET /top-senders` shows the last finished run, not live counts during an ingestion.
 
 ### Do not store email bodies
 - **Decision**: Store only metadata (`hash`, `sender`, `sent_at`, `subject`, `source_id`, `path`) in `emails`.

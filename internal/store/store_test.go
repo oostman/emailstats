@@ -64,6 +64,9 @@ func TestInsertBatch_CountsEachEmailOnce(t *testing.T) {
 		if got != wantInserted {
 			t.Errorf("inserted = %d, want %d", got, wantInserted)
 		}
+		if err := s.RefreshSenderCounts(ctx); err != nil {
+			t.Fatal(err)
+		}
 		top, err := s.TopSenders(ctx, 10)
 		if err != nil {
 			t.Fatal(err)
@@ -129,6 +132,9 @@ func TestInsertBatch_ConcurrentBatchesWithOverlappingHashes(t *testing.T) {
 			t.Fatalf("round %d: UniqueEmails() = %d, want %d", round, n, size)
 		}
 		var total int64
+		if err := s.RefreshSenderCounts(ctx); err != nil {
+			t.Fatal(err)
+		}
 		top, _ := s.TopSenders(ctx, 10)
 		for _, c := range top {
 			total += c.Emails
@@ -168,6 +174,9 @@ func TestInsertBatch_LostRunWritesNothing(t *testing.T) {
 	}
 	if n, _ := s.UniqueEmails(ctx); n != 0 {
 		t.Errorf("UniqueEmails() = %d, want 0 (rolled back)", n)
+	}
+	if err := s.RefreshSenderCounts(ctx); err != nil {
+		t.Fatal(err)
 	}
 	if top, _ := s.TopSenders(ctx, 10); len(top) != 0 {
 		t.Errorf("TopSenders() = %v, want none (rolled back)", top)
@@ -410,6 +419,9 @@ func TestTopSenders(t *testing.T) {
 			if _, err := s.InsertBatch(ctx, run, src, items, len(items), 0); err != nil {
 				t.Fatal(err)
 			}
+			if err := s.RefreshSenderCounts(ctx); err != nil {
+				t.Fatal(err)
+			}
 
 			got, err := s.TopSenders(ctx, tt.limit)
 
@@ -490,5 +502,57 @@ func TestEnsureSource(t *testing.T) {
 				t.Errorf("EnsureSource(%q) = %d, first id = %d, want same id: %t", tt.uri, got, first, tt.wantSame)
 			}
 		})
+	}
+}
+
+func TestFinishRun_RefreshesSenderCounts(t *testing.T) {
+	ctx := t.Context()
+	s, src := newStore(t)
+	run := mustStart(t, s, src)
+	if _, err := s.InsertBatch(ctx, run, src, []store.Item{item("a", "kay@enron.com")}, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	if top, _ := s.TopSenders(ctx, 10); len(top) != 0 {
+		t.Fatalf("TopSenders() = %v before the run finished, want none", top)
+	}
+
+	if err := s.FinishRun(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+
+	top, err := s.TopSenders(ctx, 10)
+	want := []store.SenderCount{{Sender: "kay@enron.com", Emails: 1}}
+	if err != nil || !reflect.DeepEqual(top, want) {
+		t.Errorf("TopSenders() = %v, %v; want %v after the run finished", top, err, want)
+	}
+}
+
+func TestRefreshSenderCounts_RepairsManuallyDeletedEmails(t *testing.T) {
+	ctx := t.Context()
+	db := testutil.NewDB(t, store.Migrate)
+	s := store.New(db)
+	src, err := s.EnsureSource(ctx, "file:///archive.tar.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := mustStart(t, s, src)
+	if _, err := s.InsertBatch(ctx, run, src, []store.Item{item("a", "kay@enron.com"), item("b", "kay@enron.com")}, 2, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishRun(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM emails WHERE subject = 'a'`); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.RefreshSenderCounts(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	top, err := s.TopSenders(ctx, 10)
+	want := []store.SenderCount{{Sender: "kay@enron.com", Emails: 1}}
+	if err != nil || !reflect.DeepEqual(top, want) {
+		t.Errorf("TopSenders() = %v, %v; want %v after the refresh", top, err, want)
 	}
 }

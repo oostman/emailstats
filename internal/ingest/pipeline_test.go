@@ -58,6 +58,9 @@ func TestProcess_DeduplicatesAcrossFolders(t *testing.T) {
 	if n, _ := s.UniqueEmails(ctx); n != 2 {
 		t.Errorf("UniqueEmails() = %d, want 2", n)
 	}
+	if err := s.RefreshSenderCounts(ctx); err != nil {
+		t.Fatal(err)
+	}
 	top, _ := s.TopSenders(ctx, 10)
 	want := []store.SenderCount{{Sender: "kay.mann@enron.com", Emails: 1}, {Sender: "vince@enron.com", Emails: 1}}
 	if !reflect.DeepEqual(top, want) {

@@ -168,7 +168,10 @@ func (s *Store) Reset(ctx context.Context) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM runs`); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `TRUNCATE emails, sender_counts`); err != nil {
+	if _, err := tx.ExecContext(ctx, `TRUNCATE emails`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, refreshSenderCountsSQL); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -187,10 +190,31 @@ func (s *Store) SetTotalFiles(ctx context.Context, runID, total int64) error {
 		`UPDATE runs SET total_files = $2 WHERE id = $1 AND state = 'running' AND lease_until > clock_timestamp()`, runID, total))
 }
 
-// FinishRun marks the run finished.
+// FinishRun marks the run finished and refreshes the sender counts, so a finished run always has current top senders.
 func (s *Store) FinishRun(ctx context.Context, runID int64) error {
-	return requireRunning(s.db.ExecContext(ctx,
-		`UPDATE runs SET state = 'finished', finished_at = now() WHERE id = $1 AND state = 'running' AND lease_until > clock_timestamp()`, runID))
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := requireRunning(tx.ExecContext(ctx,
+		`UPDATE runs SET state = 'finished', finished_at = now() WHERE id = $1 AND state = 'running' AND lease_until > clock_timestamp()`, runID)); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, refreshSenderCountsSQL); err != nil {
+		return fmt.Errorf("refresh sender counts: %w", err)
+	}
+	return tx.Commit()
+}
+
+// refreshSenderCountsSQL recomputes sender_counts from emails without blocking readers.
+const refreshSenderCountsSQL = `REFRESH MATERIALIZED VIEW CONCURRENTLY sender_counts`
+
+// RefreshSenderCounts recomputes the per-sender counts from the emails table. FinishRun and Reset already do this,
+// so call it only after writing emails some other way, for example to repair the counts after deleting rows by hand.
+func (s *Store) RefreshSenderCounts(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, refreshSenderCountsSQL)
+	return err
 }
 
 // FailRun marks the run failed with a reason. It does nothing if the run already ended.
@@ -250,6 +274,7 @@ type SenderCount struct {
 }
 
 // TopSenders returns the n senders with the most unique emails, ties broken by address.
+// The counts are as of the last finished run or reset; see RefreshSenderCounts.
 func (s *Store) TopSenders(ctx context.Context, n int) ([]SenderCount, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT sender, emails FROM sender_counts ORDER BY emails DESC, sender LIMIT $1`, n)
@@ -277,8 +302,8 @@ type Item struct {
 	Path    string
 }
 
-// insertBatchSQL inserts in hash order and counts in sender order. Concurrent batches then always take
-// row locks in the same order, so overlapping batches wait for each other instead of deadlocking.
+// insertBatchSQL inserts in hash order, so overlapping concurrent batches take their row locks in the same
+// order and wait for each other instead of deadlocking.
 const insertBatchSQL = `
 WITH input AS (
     SELECT * FROM unnest($1::bytea[], $2::text[], $3::timestamptz[], $4::text[], $5::text[])
@@ -287,18 +312,11 @@ WITH input AS (
     INSERT INTO emails (hash, sender, sent_at, subject, source_id, path)
     SELECT hash, NULLIF(sender, ''), sent_at, subject, $6, path FROM input ORDER BY hash
     ON CONFLICT (hash) DO NOTHING
-    RETURNING sender
-), agg AS (
-    SELECT sender, count(*) AS n FROM ins WHERE sender IS NOT NULL GROUP BY sender ORDER BY sender
-), upsert AS (
-    INSERT INTO sender_counts (sender, emails)
-    SELECT sender, n FROM agg
-    ON CONFLICT (sender) DO UPDATE SET emails = sender_counts.emails + EXCLUDED.emails
     RETURNING 1
 )
 SELECT count(*) FROM ins`
 
-// InsertBatch stores new items, counts them per sender and advances progress in one transaction; known hashes are skipped.
+// InsertBatch stores new items and advances progress in one transaction; known hashes are skipped.
 // files is how many archive files the batch covers and skipped how many were unusable. It returns the new email count, or ErrRunLost with nothing written.
 func (s *Store) InsertBatch(ctx context.Context, runID, sourceID int64, items []Item, files, skipped int) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)

@@ -28,10 +28,11 @@ The HTTP API is stateless and reads directly from Postgres. `POST /start` acquir
 Inside each batch transaction, the writer:
 1. Checks that the run still holds its lease (its time-limited claim on the ingestion slot, renewed by heartbeats), so a stalled worker that has been replaced cannot write.
 2. Inserts emails with `INSERT ... ON CONFLICT DO NOTHING RETURNING ...`.
-3. Increments `sender_counts` only for rows that were actually inserted.
-4. Updates `runs` (`files_processed`, `skipped`, `unique_emails`) atomically in the same transaction.
+3. Updates `runs` (`files_processed`, `skipped`, `unique_emails`) atomically in the same transaction.
 
-Because deduplication and counting happen in one transaction, retried batches can never double-count.
+Because deduplication and the progress counters commit in one transaction, retried batches can never double-count.
+
+When a run finishes, `FinishRun` refreshes the `sender_counts` materialized view in the same transaction, so `GET /top-senders` reflects the last finished run and stays empty or stale while an ingestion is running.
 
 ## Storage & multi-replica safety
 
@@ -41,7 +42,7 @@ Migrations live in `internal/store/migrations/` and run on startup.
 |---|---|
 | `sources` | Registered dataset URIs (`id`, `uri`). |
 | `emails` | One row per unique email: `hash` (PK), `sender`, `sent_at`, `subject`, `source_id`, `path`. No bodies stored. |
-| `sender_counts` | Materialized unique email counts per sender, indexed by `(emails DESC, sender)` for fast `GET /top-senders`. |
+| `sender_counts` | Materialized view: unique emails per sender, recomputed from `emails` on `FinishRun` and `reset-db` and indexed by `(emails DESC, sender)` for fast `GET /top-senders`. Because it is derived, one refresh repairs it after manual edits to `emails`. |
 | `runs` | Ingestion attempts: `state` (`running`, `finished`, `failed`), `lease_until`, `total_files`, `files_processed`, `unique_emails`, `skipped`, `error`. |
 
 Concurrency and run admission are enforced in Postgres (`StartRun`):

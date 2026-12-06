@@ -115,7 +115,8 @@ func TestSetup_ExportsMetricsTracesAndLogsOnShutdown(t *testing.T) {
 func TestLogHandler_AppliesLevelToBothOutputs(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4318")
 	t.Setenv("OTEL_SDK_DISABLED", "")
-	base := slog.NewJSONHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError})
+	// The base handler accepts everything, so only the wrapper can drop records.
+	base := slog.NewJSONHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelDebug})
 	h := telemetry.LogHandler(base, slog.LevelError).WithAttrs([]slog.Attr{slog.Int("run_id", 1)}).WithGroup("g")
 
 	tests := []struct {

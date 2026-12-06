@@ -52,6 +52,7 @@ func TestLoadConfig(t *testing.T) {
 		{name: "workers not a number", env: with(map[string]string{"INGEST_WORKERS": "many"}), wantErr: true},
 		{name: "workers zero", env: with(map[string]string{"INGEST_WORKERS": "0"}), wantErr: true},
 		{name: "bad duration", env: with(map[string]string{"SHUTDOWN_TIMEOUT": "soon"}), wantErr: true},
+		{name: "zero duration", env: with(map[string]string{"SHUTDOWN_TIMEOUT": "0s"}), wantErr: true},
 		{name: "bad log level", env: with(map[string]string{"LOG_LEVEL": "loud"}), wantErr: true},
 		{name: "stale not longer than heartbeat", env: with(map[string]string{"HEARTBEAT_INTERVAL": "10s", "STALE_AFTER": "10s"}), wantErr: true},
 	}

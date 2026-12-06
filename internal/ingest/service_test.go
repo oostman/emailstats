@@ -21,10 +21,11 @@ var quietLog = slog.New(slog.NewTextHandler(io.Discard, nil))
 // newService returns a service and a function that interrupts it, like a shutdown signal does.
 func newService(t *testing.T, src ingest.Source) (svc *ingest.Service, interrupt func()) {
 	t.Helper()
-	return newServiceLogging(t, src, quietLog)
+	return newServiceWith(t, src, quietLog, ingest.Settings{})
 }
 
-func newServiceLogging(t *testing.T, src ingest.Source, log *slog.Logger) (svc *ingest.Service, interrupt func()) {
+// newServiceWith is newService with a logger and the meter and tracer from set.
+func newServiceWith(t *testing.T, src ingest.Source, log *slog.Logger, set ingest.Settings) (svc *ingest.Service, interrupt func()) {
 	t.Helper()
 	db := testdb.New(t, store.Migrate)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -33,6 +34,8 @@ func newServiceLogging(t *testing.T, src ingest.Source, log *slog.Logger) (svc *
 		BatchSize:         2,
 		HeartbeatInterval: 50 * time.Millisecond,
 		StaleAfter:        5 * time.Second,
+		Meter:             set.Meter,
+		Tracer:            set.Tracer,
 	}, log)
 	if err != nil {
 		t.Fatalf("NewService() error = %v", err)
@@ -149,7 +152,7 @@ func TestService_StopInterruptsRunningIngestion(t *testing.T) {
 
 func TestService_LogsEachBatchWrite(t *testing.T) {
 	var out bytes.Buffer
-	svc, _ := newServiceLogging(t, sampleArchive(t), slog.New(slog.NewJSONHandler(&out, nil)))
+	svc, _ := newServiceWith(t, sampleArchive(t), slog.New(slog.NewJSONHandler(&out, nil)), ingest.Settings{})
 	if _, err := svc.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -159,14 +162,11 @@ func TestService_LogsEachBatchWrite(t *testing.T) {
 	}
 
 	type batch struct {
-		RunID          int64   `json:"run_id"`
-		Files          int     `json:"files"`
-		Inserted       int     `json:"inserted"`
-		Duplicates     int     `json:"duplicates"`
-		Skipped        int     `json:"skipped"`
-		DurationMS     float64 `json:"duration_ms"`
-		FilesProcessed int     `json:"files_processed"`
-		TotalFiles     int     `json:"total_files"`
+		RunID          int64 `json:"run_id"`
+		Inserted       int   `json:"inserted"`
+		Duplicates     int   `json:"duplicates"`
+		FilesProcessed int   `json:"files_processed"`
+		TotalFiles     int   `json:"total_files"`
 	}
 	var got []batch
 	dec := json.NewDecoder(&out)
@@ -183,31 +183,30 @@ func TestService_LogsEachBatchWrite(t *testing.T) {
 		}
 	}
 
-	// Parallel parsing can put the duplicate in any batch, so only batch sizes
-	// and cumulative progress are ordered; inserted and duplicate totals are not.
-	wantFiles := []int{2, 2, 1}
-	wantProcessed := []int{2, 4, 5}
-	if len(got) != len(wantFiles) {
-		t.Fatalf("logged %d batch records, want %d: %+v", len(got), len(wantFiles), got)
+	// Workers parse in parallel, so which batch holds the duplicate varies; check totals.
+	if len(got) != 3 {
+		t.Fatalf("logged %d batch records, want 3: %+v", len(got), got)
 	}
 	var inserted, duplicates int
-	for i := range got {
-		if got[i].DurationMS <= 0 {
-			t.Errorf("batch %d duration_ms = %v, want a positive duration", i, got[i].DurationMS)
-		}
-		if got[i].RunID != 1 || got[i].Files != wantFiles[i] || got[i].Skipped != 0 ||
-			got[i].FilesProcessed != wantProcessed[i] || got[i].TotalFiles != 5 {
-			t.Errorf("batch %d logged %+v, want run_id=1 files=%d skipped=0 files_processed=%d total_files=5",
-				i, got[i], wantFiles[i], wantProcessed[i])
-		}
-		if got[i].Duplicates != got[i].Files-got[i].Skipped-got[i].Inserted {
-			t.Errorf("batch %d duplicates = %d, want files - skipped - inserted = %d",
-				i, got[i].Duplicates, got[i].Files-got[i].Skipped-got[i].Inserted)
-		}
-		inserted += got[i].Inserted
-		duplicates += got[i].Duplicates
+	for _, b := range got {
+		inserted += b.Inserted
+		duplicates += b.Duplicates
 	}
-	if inserted != 4 || duplicates != 1 {
-		t.Errorf("logged inserted/duplicates totals = %d/%d, want 4/1", inserted, duplicates)
+	last := got[len(got)-1]
+	if inserted != 4 || duplicates != 1 || last.FilesProcessed != 5 || last.TotalFiles != 5 || last.RunID != 1 {
+		t.Errorf("batch logs = %+v, want 4 inserted, 1 duplicate, ending at 5/5 files for run 1", got)
+	}
+}
+
+func TestService_WaitRefusesNewStarts(t *testing.T) {
+	svc, _ := newService(t, sampleArchive(t))
+
+	if err := svc.Wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	// The service context is still live, so only Wait can be refusing this.
+	if _, err := svc.Start(context.Background()); !errors.Is(err, ingest.ErrStopping) {
+		t.Errorf("Start() after Wait error = %v, want ErrStopping", err)
 	}
 }

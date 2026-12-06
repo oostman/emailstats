@@ -67,6 +67,8 @@ func TestParse_HashIdentity(t *testing.T) {
 		{"trailing whitespace on lines", msg(false, "Hello all,  \nplease read this.\t\n\n\n", base...), true},
 		{"sender case differs", msg(false, body, with(map[string]string{"From": "public.relations@enron.com"})...), true},
 		{"body quoted-printable encoded", msg(false, "Hello all,\nplease read th=\nis.\n", with(nil, "Content-Transfer-Encoding: quoted-printable")...), true},
+		{"quoted-printable declared in capitals", msg(false, "Hello all,\nplease read th=\nis.\n", with(nil, "Content-Transfer-Encoding: QUOTED-PRINTABLE")...), true},
+		{"trailing tab inside the body", msg(false, "Hello all,\t\nplease read this.\n", base...), true},
 		{"different body, same From, Date and Subject", msg(false, "Date: 11/14/2001\n", base...), false},
 		{"different Date", msg(false, body, with(map[string]string{"Date": "Thu, 14 Dec 2000 06:34:00 -0800 (PST)"})...), false},
 		{"different Subject", msg(false, body, with(map[string]string{"Subject": "Something else"})...), false},

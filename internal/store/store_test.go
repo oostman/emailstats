@@ -55,35 +55,29 @@ func TestInsertBatch_CountsEachEmailOnce(t *testing.T) {
 		item("d", ""), // unknown sender: stored but not counted per sender
 	}
 
-	tests := []struct {
-		name         string
-		wantInserted int64
-	}{
-		{"first time stores the unique emails", 4},
-		{"retrying the same batch stores nothing", 0},
+	insertAndCheck := func(wantInserted int64) {
+		t.Helper()
+		got, err := s.InsertBatch(ctx, run, src, batch, len(batch), 0)
+		if err != nil {
+			t.Fatalf("InsertBatch() error = %v", err)
+		}
+		if got != wantInserted {
+			t.Errorf("inserted = %d, want %d", got, wantInserted)
+		}
+		top, err := s.TopSenders(ctx, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []store.SenderCount{{Sender: "kay@enron.com", Emails: 2}, {Sender: "vince@enron.com", Emails: 1}}
+		if !reflect.DeepEqual(top, want) {
+			t.Errorf("TopSenders() = %v, want %v", top, want)
+		}
+		if n, _ := s.UniqueEmails(ctx); n != 4 {
+			t.Errorf("UniqueEmails() = %d, want 4", n)
+		}
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := s.InsertBatch(ctx, run, src, batch, len(batch), 0)
-			if err != nil {
-				t.Fatalf("InsertBatch() error = %v", err)
-			}
-			if got != tt.wantInserted {
-				t.Errorf("inserted = %d, want %d", got, tt.wantInserted)
-			}
-			top, err := s.TopSenders(ctx, 10)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want := []store.SenderCount{{Sender: "kay@enron.com", Emails: 2}, {Sender: "vince@enron.com", Emails: 1}}
-			if !reflect.DeepEqual(top, want) {
-				t.Errorf("TopSenders() = %v, want %v", top, want)
-			}
-			if n, _ := s.UniqueEmails(ctx); n != 4 {
-				t.Errorf("UniqueEmails() = %d, want 4", n)
-			}
-		})
-	}
+	insertAndCheck(4) // the first time stores the unique emails
+	insertAndCheck(0) // retrying the same batch stores nothing
 
 	r, err := s.LatestRun(ctx)
 	if err != nil {
@@ -419,5 +413,65 @@ func TestTopSenders_OrderAndLimit(t *testing.T) {
 	want := []store.SenderCount{{Sender: "c@x.com", Emails: 5}, {Sender: "a@x.com", Emails: 3}, {Sender: "b@x.com", Emails: 3}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("TopSenders(3) = %v, want %v", got, want)
+	}
+}
+
+func TestHeartbeat_RefusesAnExpiredLease(t *testing.T) {
+	ctx := t.Context()
+	db := testdb.New(t, store.Migrate)
+	s := store.New(db)
+	src, err := s.EnsureSource(ctx, "file:///archive.tar.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := mustStart(t, s, src)
+	// Still marked running, but nobody renewed the lease in time.
+	if _, err := db.ExecContext(ctx, `UPDATE runs SET lease_until = clock_timestamp() - interval '1 second' WHERE id = $1`, run); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.Heartbeat(ctx, run, time.Minute); !errors.Is(err, store.ErrRunLost) {
+		t.Errorf("Heartbeat() on an expired lease error = %v, want ErrRunLost", err)
+	}
+
+	var live bool
+	if err := db.QueryRowContext(ctx, `SELECT lease_until > clock_timestamp() FROM runs WHERE id = $1`, run).Scan(&live); err != nil {
+		t.Fatal(err)
+	}
+	if live {
+		t.Error("Heartbeat() renewed a lease that had already expired")
+	}
+}
+
+func TestFailRun_DoesNotOverwriteAnEndedRun(t *testing.T) {
+	ctx := t.Context()
+	s, src := newStore(t)
+	run := mustStart(t, s, src)
+	if err := s.FinishRun(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.FailRun(ctx, run, "too late"); err != nil {
+		t.Fatalf("FailRun() error = %v, want nil for a run that already ended", err)
+	}
+
+	r, err := s.LatestRun(ctx)
+	if err != nil || r == nil || r.State != store.StateFinished || r.Error != "" {
+		t.Errorf("LatestRun() = %+v, %v; want the run to stay finished without an error", r, err)
+	}
+}
+
+func TestEnsureSource_ReturnsTheSameIDForTheSameURI(t *testing.T) {
+	ctx := t.Context()
+	s, first := newStore(t)
+
+	second, err := s.EnsureSource(ctx, "file:///data/enron.tar.gz")
+
+	if err != nil || second != first {
+		t.Errorf("EnsureSource() = %d, %v; want the existing id %d", second, err, first)
+	}
+	other, err := s.EnsureSource(ctx, "file:///data/other.tar.gz")
+	if err != nil || other == first {
+		t.Errorf("EnsureSource(other URI) = %d, %v; want a new id", other, err)
 	}
 }

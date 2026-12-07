@@ -4,8 +4,7 @@ CREATE TABLE sources (
     uri text NOT NULL UNIQUE
 );
 
--- One row per unique email. The hash primary key does the deduplication.
--- The body is not stored; path points at one copy inside the source.
+-- One row per unique email; the hash primary key deduplicates and the body is not stored.
 CREATE TABLE emails (
     hash      bytea PRIMARY KEY,
     sender    text,
@@ -15,24 +14,18 @@ CREATE TABLE emails (
     path      text NOT NULL
 );
 
--- Unique emails per sender, incremented only when an email row is actually inserted.
-CREATE TABLE sender_counts (
-    sender text PRIMARY KEY,
-    emails bigint NOT NULL
-);
-CREATE INDEX sender_counts_top ON sender_counts (emails DESC, sender);
-
--- One row per ingestion attempt.
+-- One row per ingestion attempt; the running one holds a lease until lease_until, renewed by heartbeats.
 CREATE TABLE runs (
     id              bigserial PRIMARY KEY,
     state           text NOT NULL CHECK (state IN ('running', 'finished', 'failed')),
     source_id       bigint NOT NULL REFERENCES sources (id),
     started_at      timestamptz NOT NULL DEFAULT now(),
     finished_at     timestamptz,
-    heartbeat_at    timestamptz NOT NULL DEFAULT now(),
+    lease_until     timestamptz NOT NULL,
     total_files     bigint,
     files_processed bigint NOT NULL DEFAULT 0,
     skipped         bigint NOT NULL DEFAULT 0,
+    unique_emails   bigint NOT NULL DEFAULT 0,
     error           text
 );
 

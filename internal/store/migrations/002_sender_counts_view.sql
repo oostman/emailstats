@@ -1,7 +1,4 @@
--- The per-sender counts are derived from emails, so Postgres recomputes them instead of the application
--- keeping a running total that a manual delete could leave wrong.
-DROP TABLE sender_counts;
-
+-- Unique emails per sender, derived from emails and refreshed when a run finishes and on reset-db.
 CREATE MATERIALIZED VIEW sender_counts AS
     SELECT sender, count(*) AS emails
     FROM emails
